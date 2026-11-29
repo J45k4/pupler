@@ -102,7 +102,7 @@ export const App = () => {
 				{match?.pattern === "/recipes/:id" ? <RecipeDetailPage id={match.params.id ?? ""} link={link} /> : null}
 				{match?.pattern === "/clients" ? <ClientsPage link={link} /> : null}
 				{match?.pattern === "/clients/:id" ? <ClientDetailPage id={match.params.id ?? ""} link={link} /> : null}
-				{match?.pattern === "/projects" ? <ProjectsPage link={link} /> : null}
+				{match?.pattern === "/projects" ? <ProjectsPage /> : null}
 				{match?.pattern === "/time" ? <TimePage link={link} /> : null}
 				{match?.pattern === "/time/overview" ? <TimeOverviewPage link={link} /> : null}
 				{match?.pattern === "/time/weekly" ? <TimeWeeklyPage link={link} /> : null}
