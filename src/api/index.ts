@@ -96,6 +96,7 @@ export {
 	timeEntryStartRoute,
 	timeEntryStopRoute,
 } from "./time-entries"
+export { timeQuickActionsRoute } from "./time-page"
 export { timeReportRoute } from "./time-report"
 export { spendingRoute } from "./spending"
 export { createApiRoutes } from "./route-map"

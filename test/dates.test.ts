@@ -16,6 +16,7 @@ describe("Finnish date formatting", () => {
 			["2026-10-25", "date", "25.10.2026"],
 			["2026-10-25T17:05", "datetime-local", "25.10.2026 17.05"],
 			["2026-10-25T00:05", "datetime-local", "25.10.2026 00.05"],
+			["2026-10-25T00:05:30", "datetime-local", "25.10.2026 00.05.30"],
 			["2026-10", "month", "10.2026"],
 		] as const) {
 			expect(formatDateField(value, kind)).toBe(text)
@@ -27,11 +28,13 @@ describe("Finnish date formatting", () => {
 		expect(parseDateField(" 1.2.2026 ", "date")).toBe("2026-02-01")
 		expect(parseDateField("29.2.2024", "date")).toBe("2024-02-29")
 		expect(parseDateField("25.10.2026 7:05", "datetime-local")).toBe("2026-10-25T07:05")
+		expect(parseDateField("25.10.2026 7:05:00", "datetime-local")).toBe("2026-10-25T07:05:00")
 	})
 
 	test("rejects impossible dates, incomplete values, and AM/PM times", () => {
 		for (const value of ["29.2.2026", "31.4.2026", "0.10.2026", "1.13.2026", "1.1.0000", "25.10.", "10/25/2026"]) expect(parseDateField(value, "date")).toBeNull()
 		for (const value of ["25.10.2026 24.00", "25.10.2026 17.60", "25.10.2026 5:05 PM", "25.10.2026 17"]) expect(parseDateField(value, "datetime-local")).toBeNull()
+		expect(parseDateField("25.10.2026 17.05.60", "datetime-local")).toBeNull()
 		expect(parseDateField("13.2026", "month")).toBeNull()
 	})
 

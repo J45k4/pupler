@@ -222,8 +222,8 @@ export const TickingDuration = ({ startedAt }: { startedAt: string }) => {
 	return <>{formatDuration(Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000)))}</>
 }
 
-export const toDateTimeLocalValue = (date = new Date()) =>
-	new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+export const toDateTimeLocalValue = (date = new Date(), includeSeconds = false) =>
+	new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, includeSeconds ? 19 : 16)
 
 export const fromDateTimeLocalValue = (value: string) => {
 	if (!value) return null

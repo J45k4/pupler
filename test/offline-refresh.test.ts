@@ -45,6 +45,35 @@ test("offline notifications affect matching data families and keep unrelated req
 	expect(offlineChangeAffects("/api/time-entries?view=timer")).toBe(true)
 })
 
+test("saved history pages reflect offline edits and deletions", async () => {
+	const result = await scenario(`
+		const path = "/api/time-entries?view=history&cursor=older"
+		const entry = { ...running, id: 10, ended_at: "2026-10-23T09:00:00.000Z" }
+		await rememberOfflineRead(path, { entries: [entry], next_cursor: "next" })
+		await queueOfflineMutation("/api/time-entries/10", { method: "PATCH", body: JSON.stringify({ description: "Updated offline" }) })
+		const edited = await readOfflineData(path)
+		await queueOfflineMutation("/api/time-entries/10", { method: "DELETE" })
+		return { edited, deleted: await readOfflineData(path) }
+	`)
+	expect(result.edited).toMatchObject({ entries: [{ id: 10, description: "Updated offline" }], next_cursor: "next" })
+	expect(result.deleted).toEqual({ entries: [], next_cursor: "next" })
+})
+
+test("editing an older entry does not move it into the newest cached batch", async () => {
+	const result = await scenario(`
+		const recent = { ...running, id: 20, ended_at: "2026-10-23T09:00:00.000Z" }
+		const older = { ...recent, id: 10, started_at: "2025-10-23T08:00:00.000Z", ended_at: "2025-10-23T09:00:00.000Z" }
+		const cursor = btoa(JSON.stringify({ at: Date.parse(recent.started_at) / 86400000 + 2440587.5, id: recent.id }))
+		const path = "/api/time-entries?view=history&cursor=" + encodeURIComponent(cursor)
+		await rememberOfflineRead(timerPath, { ...timer, entries: [recent], next_cursor: cursor })
+		await rememberOfflineRead(path, { entries: [older], next_cursor: null })
+		await queueOfflineMutation("/api/time-entries/10", { method: "PATCH", body: JSON.stringify({ description: "Updated older entry" }) })
+		return { head: await readOfflineData(timerPath), older: await readOfflineData(path) }
+	`)
+	expect(result.head.entries.map((entry: { id: number }) => entry.id)).toEqual([20])
+	expect(result.older.entries).toMatchObject([{ id: 10, description: "Updated older entry" }])
+})
+
 test("durably saved actions notify their own tab and project updated data before any network confirmation", async () => {
 	const result = await scenario(`
 		const version = offlineReadVersion(), epoch = offlineEpoch()

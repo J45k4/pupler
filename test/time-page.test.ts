@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, closeDatabase } from "../src/api/core"
 import { applyTestSchema } from "./support/test-db"
-import { fetchTimePage, fetchTimeDescriptions } from "../src/api/time-page"
+import { fetchTimePage, fetchTimeDescriptions, fetchTimeHistory } from "../src/api/time-page"
 
 let db: ReturnType<typeof openDatabase>
 let directory: string
@@ -42,6 +42,34 @@ test("timer history returns independent pages of at most 50 and keeps the runnin
 	for (const page of [first, second, last]) expect(page.running?.id).toBe(running.id)
 	expect(first.entries.every(entry => entry.ended_at !== null)).toBe(true)
 	expect((await fetchTimePage(db, user, url("offset=500"), {})).offset).toBe(100)
+})
+
+test("history cursors use actual instants and ID ties without skipping rows after concurrent insertions and deletions", async () => {
+	const { user, other, running } = await setup()
+	const stamps = { created_at: running.created_at, updated_at: running.updated_at, project_id: running.project_id, user_id: user.id, ended_at: "2026-09-20T00:00:00Z" }
+	const tied = await db.client.timeEntry.create({ data: { ...stamps, started_at: "2026-09-04T03:00:00+02:00" } })
+	const first = await fetchTimePage(db, user, url("view=timer"), {})
+	const expectedSecond = await fetchTimePage(db, user, url("view=timer&offset=50"), {})
+	expect(first.entries.at(-1)?.id).toBe(tied.id)
+	expect(first.next_cursor).not.toBeNull()
+	await db.client.timeEntry.delete({ where: { id: tied.id } })
+	await db.client.timeEntry.create({ data: { ...stamps, started_at: "2026-09-19T23:00:00Z" } })
+	const second = await fetchTimeHistory(db, user, url(`view=history&cursor=${first.next_cursor}`), {})
+	expect(second.entries.map(entry => entry.id)).toEqual(expectedSecond.entries.map(entry => entry.id))
+	await expect(fetchTimeHistory(db, user, url("view=history&cursor=invalid"), {})).rejects.toMatchObject({ status: 400 })
+	await expect(fetchTimeHistory(db, user, url(`view=history&user_id=${other.id}`), {})).rejects.toMatchObject({ status: 403 })
+})
+
+test("the year range is scoped to completed history and an exclusive date cutoff jumps directly to older entries", async () => {
+	const { user, other, running } = await setup()
+	const stamps = { created_at: running.created_at, updated_at: running.updated_at, project_id: running.project_id, ended_at: "2026-01-02T00:00:00Z" }
+	const prior = await db.client.timeEntry.create({ data: { ...stamps, user_id: user.id, started_at: "2026-01-01T01:00:00+02:00" } })
+	await db.client.timeEntry.create({ data: { ...stamps, user_id: other.id, started_at: "2023-06-01T00:00:00Z" } })
+	const page = await fetchTimePage(db, user, url("view=timer"), {})
+	expect(page.history_years.map(year => year.first.slice(0, 4))).toEqual(["2025", "2026"])
+	const older = await fetchTimeHistory(db, user, url("view=history&before=2026-01-01T00:00:00.000Z"), {})
+	expect(older.entries.map(entry => entry.id)).toEqual([prior.id])
+	expect(older.next_cursor).toBeNull()
 })
 
 test("full-history summaries and suggestions are scoped to the owner independently of the loaded page", async () => {

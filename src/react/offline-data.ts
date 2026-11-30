@@ -39,7 +39,7 @@ export const offlineReadPath = (path: string) => {
 	const url = new URL(path, "http://localhost")
 	if (["/api/shopping-lists", "/api/projects", "/api/clients"].includes(url.pathname)) return true
 	if (/^\/api\/time-entries\/\d+$/.test(url.pathname)) return true
-	if (url.pathname === "/api/time-entries") return ["timer", "descriptions"].includes(url.searchParams.get("view") ?? "")
+	if (url.pathname === "/api/time-entries") return ["timer", "history", "descriptions"].includes(url.searchParams.get("view") ?? "")
 	return (
 		url.pathname === "/api/shopping-list-items" &&
 		(url.searchParams.get("view") === "board" ||
@@ -68,6 +68,20 @@ export const prepareOfflineBatch = (account: OfflineAccount, ids: string[], sess
 }
 const upsert = (items: OfflineEntity[], item: OfflineEntity) =>
 	items.some((value) => value.id === item.id) ? items.map((value) => (value.id === item.id ? item : value)) : [item, ...items]
+const timeOrder = (a: OfflineEntity, b: OfflineEntity) => Date.parse(b.started_at) - Date.parse(a.started_at) || b.id - a.id
+const compareTimeCursor = (entry: OfflineEntity, cursor: string | null | undefined) => {
+	if (!cursor) return null
+	try {
+		const { at, id } = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")))
+		const startedAt = Date.parse(entry.started_at)
+		if (!Number.isFinite(at) || !Number.isSafeInteger(id) || !Number.isFinite(startedAt)) return null
+		// The server cursor uses SQLite's Julian-day value.
+		const instant = Math.round((at - 2440587.5) * 86400000)
+		return startedAt - instant || entry.id - id
+	} catch {
+		return null
+	}
+}
 const findEntity = (snapshots: OfflineAccount["snapshots"], kind: string, id: number) => {
 	for (const [path, snapshot] of Object.entries(snapshots).sort(([, a], [, b]) => b.time - a.time)) {
 		if (!path.startsWith(`/api/${kind}`) || !offlineReadPath(path)) continue
@@ -117,6 +131,15 @@ export const applyOfflineOperation = (
 			snapshot.data = item.deleted ? data.filter((value: OfflineEntity) => value.id !== item.id) : upsert(data, item)
 		if (path.startsWith("/api/shopping-lists") && item.deleted && url.pathname === "/api/shopping-list-items" && data?.items)
 			data.items = data.items.filter((value: OfflineEntity) => value.shopping_list_id !== item.id)
+		if (path.startsWith("/api/time-entries") && url.pathname === "/api/time-entries" && url.searchParams.get("view") === "history" && data?.entries?.some((entry: OfflineEntity) => entry.id === item.id)) {
+			const upper = compareTimeCursor(item, url.searchParams.get("cursor"))
+			const lower = compareTimeCursor(item, data.next_cursor)
+			const before = url.searchParams.get("before")
+			const outside = (upper !== null && upper >= 0) || (lower !== null && lower < 0) || (before && Date.parse(item.started_at) >= Date.parse(before))
+			data.entries = item.deleted || item.ended_at === null || outside
+				? data.entries.filter((entry: OfflineEntity) => entry.id !== item.id)
+				: upsert(data.entries, item).sort(timeOrder)
+		}
 		if (
 			path.startsWith("/api/time-entries") &&
 			url.pathname === "/api/time-entries" &&
@@ -132,7 +155,10 @@ export const applyOfflineOperation = (
 			} else if (item.ended_at === null) {
 				if (previous && previous.id !== item.id) {
 					const stopped = { ...previous, ended_at: item.started_at, updated_at: item.updated_at }
-					if (data.offset === 0) data.entries = upsert(data.entries, stopped).slice(0, data.limit)
+					if (data.offset === 0 && (compareTimeCursor(stopped, data.next_cursor) ?? 0) >= 0) {
+						data.entries = upsert(data.entries, stopped).sort(timeOrder)
+						if (data.next_cursor === undefined) data.entries = data.entries.slice(0, data.limit)
+					}
 					data.total++
 					data.previous_ended_at = item.started_at
 				}
@@ -145,10 +171,13 @@ export const applyOfflineOperation = (
 					data.previous_ended_at = item.ended_at
 				}
 				if (!data.entries.some((value: OfflineEntity) => value.id === item.id)) data.total++
-				if (data.offset === 0 || data.entries.some((value: OfflineEntity) => value.id === item.id))
-					data.entries = upsert(data.entries, item)
-						.sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
-						.slice(0, data.limit)
+				if (data.offset === 0 || data.entries.some((value: OfflineEntity) => value.id === item.id)) {
+					const lower = data.offset === 0 ? compareTimeCursor(item, data.next_cursor) : null
+					data.entries = lower !== null && lower < 0
+						? data.entries.filter((entry: OfflineEntity) => entry.id !== item.id)
+						: upsert(data.entries, item).sort(timeOrder)
+					if (data.offset !== 0 || data.next_cursor === undefined) data.entries = data.entries.slice(0, data.limit)
+				}
 			}
 		}
 	}

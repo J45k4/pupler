@@ -22,6 +22,64 @@ afterEach(async () => {
 })
 
 describe("Pupler API e2e", () => {
+	test("stars personal Quick Actions ahead of the existing automatic ranking", async () => {
+		const server = await startServer()
+		const { body: project } = await server.call<{ id: number }>("/api/projects", { method: "POST", body: { name: "Project" } })
+		const entries = []
+		for (let index = 0; index < 10; index++) {
+			const entry = await server.call<{ id: number }>("/api/time-entries", {
+				method: "POST",
+				body: {
+					project_id: project.id,
+					description: `Task ${index}`,
+					started_at: new Date(Date.UTC(2026, 9, 25, index)).toISOString(),
+					ended_at: new Date(Date.UTC(2026, 9, 25, index + 1)).toISOString(),
+				},
+			})
+			expect(entry.response.status).toBe(201)
+			entries.push(entry.body.id)
+		}
+		const actions = async (headers?: HeadersInit) => {
+			const page = await server.call<{ quick_actions: Array<{ project_id: number | null; description: string; starred: boolean; entry_count: number }> }>("/api/time-entries?view=timer", { headers })
+			expect(page.response.status).toBe(200)
+			return page.body.quick_actions
+		}
+		const star = (method: "PUT" | "DELETE", description: string, projectId: number | null = project.id, headers?: HeadersInit) => server.call("/api/time-quick-actions", {
+			method, headers, body: { project_id: projectId, description },
+		})
+		const automatic = await actions()
+		expect(automatic).toHaveLength(8)
+		expect(automatic.some(action => action.description === "Task 0")).toBe(false)
+
+		expect((await star("PUT", "  Task 0  ")).response.status).toBe(204)
+		expect((await star("PUT", "Task 0")).response.status).toBe(204)
+		const pinned = await actions()
+		expect(pinned[0]).toMatchObject({ project_id: project.id, description: "Task 0", starred: true, entry_count: 1 })
+		expect(pinned.slice(1)).toEqual(automatic.slice(0, 7))
+
+		const viewer = await server.call("/api/users", { method: "POST", body: { name: "Viewer", username: "star-viewer", password: "viewer-password", is_admin: false } })
+		expect(viewer.response.status).toBe(201)
+		const login = await server.call("/api/auth/login", { method: "POST", body: { username: "star-viewer", password: "viewer-password" } })
+		expect(login.response.status).toBe(200)
+		const headers = { Cookie: login.response.headers.get("set-cookie")!.split(";")[0]! }
+		expect(await actions(headers)).toEqual([])
+		expect((await star("DELETE", "Task 0", project.id, headers)).response.status).toBe(204)
+		expect((await actions())[0]?.starred).toBe(true)
+
+		expect((await server.call(`/api/time-entries/${entries[0]}`, { method: "DELETE" })).response.status).toBe(204)
+		expect((await actions())[0]).toMatchObject({ description: "Task 0", starred: true, entry_count: 0 })
+		for (let index = 1; index < 8; index++) expect((await star("PUT", `Task ${index}`)).response.status).toBe(204)
+		expect((await star("PUT", "Unassigned work", null)).response.status).toBe(204)
+		expect((await star("PUT", "Unassigned work", null)).response.status).toBe(204)
+		const allStarred = await actions()
+		expect(allStarred).toHaveLength(9)
+		expect(allStarred.every(action => action.starred)).toBe(true)
+		expect(allStarred[0]).toMatchObject({ project_id: null, description: "Unassigned work" })
+		expect((await star("DELETE", "Unassigned work", null)).response.status).toBe(204)
+		expect((await star("DELETE", "Task 0")).response.status).toBe(204)
+		expect((await actions()).at(-1)).toMatchObject({ description: "Task 9", starred: false })
+	})
+
 	test("serves the app version endpoint", async () => {
 		const server = await startServer()
 

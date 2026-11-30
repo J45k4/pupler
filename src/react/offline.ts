@@ -184,6 +184,10 @@ export const rememberOfflineRead = async <T>(path: string, data: T, expectedEpoc
 		const details = Object.keys(account.snapshots).filter((key) => /^\/api\/time-entries\/\d+$/.test(key))
 		for (const key of details.sort((a, b) => account.snapshots[b]!.time - account.snapshots[a]!.time).slice(100))
 			delete account.snapshots[key]
+		if (path.startsWith("/api/time-entries?view=history")) {
+			const history = Object.keys(account.snapshots).filter(key => key.startsWith("/api/time-entries?view=history"))
+			for (const key of history.sort((a, b) => account.snapshots[b]!.time - account.snapshots[a]!.time).slice(40)) delete account.snapshots[key]
+		}
 		return (projectedSnapshots(account)[path]?.data ?? data) as T
 	}).catch(() => data)
 }

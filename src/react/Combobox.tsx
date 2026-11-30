@@ -11,6 +11,7 @@ export const Combobox = ({
 	options,
 	value,
 	onChange,
+	onSelect,
 	allowCreate = false,
 	createLabelPrefix = "Create",
 	autoComplete = "off",
@@ -20,6 +21,7 @@ export const Combobox = ({
 	options: ComboOption[]
 	value: string
 	onChange: (text: string) => void
+	onSelect?: (option: ComboOption) => void
 	allowCreate?: boolean
 	createLabelPrefix?: string
 	autoComplete?: string
@@ -54,8 +56,10 @@ export const Combobox = ({
 		}
 	}, [open])
 
-	const pick = (label: string) => {
-		onChange(label)
+	const pick = (choice: ComboOption | string) => {
+		if (typeof choice === "string") onChange(choice)
+		else if (onSelect) onSelect(choice)
+		else onChange(choice.label)
 		setOpen(false)
 		setActiveIndex(-1)
 		inputRef.current?.focus()
@@ -75,7 +79,7 @@ export const Combobox = ({
 		} else if (event.key === "Enter") {
 			if (open && activeIndex >= 0 && activeIndex < totalRows) {
 				event.preventDefault()
-				if (activeIndex < matches.length) pick(matches[activeIndex]!.label)
+				if (activeIndex < matches.length) pick(matches[activeIndex]!)
 				else if (showCreate) pick(value.trim())
 			}
 		} else if (event.key === "Escape") {
@@ -115,7 +119,7 @@ export const Combobox = ({
 						className={`search-select__option${index === activeIndex ? " search-select__option--active" : ""}`}
 						onMouseDown={(e) => {
 							e.preventDefault()
-							pick(option.label)
+							pick(option)
 						}}
 						onMouseEnter={() => setActiveIndex(index)}
 					>

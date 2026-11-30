@@ -126,6 +126,7 @@ const apiRoutes = createApiRoutes({
 		"/api/time-entries/start": routes.timeEntryStartRoute,
 		"/api/time-entries/:id/stop": routes.timeEntryStopRoute,
 		"/api/time-entries/:id": routes.timeEntryDetailRoute,
+		"/api/time-quick-actions": routes.timeQuickActionsRoute,
 		"/api/time-report": routes.timeReportRoute,
 		"/api/spending": routes.spendingRoute,
 		"/version": () => Response.json(versionPayload()),
