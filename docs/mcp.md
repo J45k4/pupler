@@ -1,9 +1,9 @@
 # MCP integration
 
 Pupler exposes a Streamable HTTP MCP server at `/mcp`. It supports OAuth browser
-login and receipt management: product/group lookup, receipt creation with multiple
-lines and an image, editing and deleting receipts/lines, and viewing or replacing
-receipt images. Inventory tools find, add, edit, consume and delete inventory items
+login and receipt management: product/group lookup, standalone product creation
+with `create_product`, receipt creation with multiple lines and an image, editing
+and deleting receipts/lines, and viewing or replacing receipt images. Inventory tools find, add, edit, consume and delete inventory items
 and organize them in containers. Shopping list tools list accessible lists and items, add and edit
 items, remove or restore items, create or rename lists, and manage sharing.
 
@@ -36,12 +36,14 @@ browser session; connected apps stay connected until revoked or expired.
 
 Permissions are `receipts:read`, `receipts:write`, `products:read`,
 `products:write`, `inventory:read`, `inventory:write`, `shopping_lists:read`, and
-`shopping_lists:write`. Product
-creation is optional; importing lines that use existing product IDs needs no
+`shopping_lists:write`. `products:write` allows creating products directly with
+`create_product` or inline via `new_product` in `create_receipt` and
+`add_receipt_lines`; importing lines that use existing product IDs needs no
 product-write permission. Receipts, products and inventory retain
 Pupler's existing shared access model across users. Shopping lists are visible
 only to their members; viewers can read, while editors can change lists, items,
-and sharing. Existing MCP connections must be reauthorized to gain the new scopes.
+and sharing. Existing MCP connections can either edit permissions on
+`/mcp/connections` or reconnect to update scopes.
 
 For example, ask Codex: **“Import this receipt photo into Pupler with every line,
 reuse matching products, and keep the original image.”** Codex can read the image
@@ -86,12 +88,15 @@ Example `create_receipt` arguments:
 }
 ```
 
-Each line supplies exactly one of `product_id` or `new_product`. A new product
-requires `name`, `category`, and `is_perishable`; `barcode` and `default_unit` are
-optional. Search products first to avoid duplicates. Receipt groups can be looked
-up and supplied through `group_id`. Prices can be null when unknown, and negative
-prices can represent discounts. The printed total is preserved and differences
-from calculated line totals are reported. New receipts accept up to 300 lines.
+`create_product` creates a standalone product (requiring `products:write`) with
+`name`, `category`, and `is_perishable`, plus optional `barcode`, `default_unit`,
+and `ingredient_id`. Each receipt line supplies exactly one of `product_id` or
+`new_product`. A new inline product requires `name`, `category`, and
+`is_perishable`; `barcode` and `default_unit` are optional. Search products first
+to avoid duplicates. Receipt groups can be looked up and supplied through
+`group_id`. Prices can be null when unknown, and negative prices can represent
+discounts. The printed total is preserved and differences from calculated line
+totals are reported. New receipts accept up to 300 lines.
 
 The receipt, lines, any new products, and the image attachment commit together.
 Reuse the same `idempotency_key` and arguments after a timeout; the original result

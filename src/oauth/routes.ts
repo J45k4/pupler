@@ -155,7 +155,10 @@ const token = async (req: Request) => {
 				await tx.oAuthGrant.update({ where: { id: record.grant_id }, data: { revoked_at: new Date().toISOString() } })
 				return null
 			}
-			if (params.has("scope") && params.get("scope") !== record.grant.scope) throw new OAuthError("invalid_scope", "Reconnect to change permissions")
+			if (params.has("scope")) {
+				const granted = new Set(record.grant.scope.split(" "))
+				if (validScope(params.getAll("scope").join(" ")).split(" ").some(value => !granted.has(value))) throw new OAuthError("invalid_scope", "Reconnect to change permissions")
+			}
 			const changed = await tx.oAuthToken.updateMany({ where: { hash: record.hash, used_at: null }, data: { used_at: new Date().toISOString() } })
 			if (!changed.count) throw invalid()
 			return issueTokens(tx, record.grant, record.expires_at)

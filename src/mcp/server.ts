@@ -5,20 +5,23 @@ import { z } from "zod"
 import { db } from "../db"
 import { HttpError } from "../api/core"
 import { receiptDetailRoute, receiptPictureRoute } from "../api/purchase-receipts"
+import { productsCollectionRoute } from "../api/products"
 import { receiptItemDetailRoute } from "../api/receipt-items"
 import { receiptDetailSelect } from "../api/reference-details"
-import { authenticateMcp, challenge, oauthOrigin, readLimited, requireScope, trustedOrigin, type McpIdentity, type Scope } from "../oauth/core"
-import { amount, appendLines, createReceipt, createReceiptSchema, idSchema, lineSchema, receiptFields, receiptResult } from "./receipts"
+import { authenticateMcp, challenge, MissingScopeError, oauthOrigin, readLimited, requireScope, trustedOrigin, type McpIdentity, type Scope } from "../oauth/core"
+import { amount, appendLines, createReceipt, createReceiptSchema, idSchema, lineSchema, productSchema, receiptFields, receiptResult } from "./receipts"
 import { imageTypes, prepareUpload, replaceImage, uploadedImage } from "./uploads"
 import { registerShoppingListTools } from "./shopping-lists"
 import { registerInventoryTools } from "./inventory"
-import { bodyOf, requestFor } from "./requests"
+import { bodyOf, collectionRequest, requestFor } from "./requests"
 
 const toolsScopes = new Map<string, Scope>()
 const page = { limit: z.number().int().min(1).max(100).default(30), before_id: idSchema.optional() }
+const createProductSchema = z.object({ ...productSchema.shape, ingredient_id: idSchema.nullable().optional() }).strict()
+const insufficientScope = (origin: string, scope: Scope) => `Bearer error="insufficient_scope", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`
 
 const createServer = (identity: McpIdentity, origin: string) => {
-	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, inventory and shopping lists. Search products before matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up." })
+	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, products, inventory and shopping lists. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up." })
 	const register = <S extends z.ZodType>(name: string, description: string, scope: Scope | null, schema: S, handler: (args: z.output<S>) => Promise<unknown>, image = false, destructive = false) => {
 		if (scope) toolsScopes.set(name, scope)
 		server.registerTool(name, { description, inputSchema: schema as z.ZodType, annotations: { readOnlyHint: /^(get_|list_|search_)/.test(name), destructiveHint: destructive, openWorldHint: false }, _meta: { securitySchemes: [{ type: "oauth2", scopes: scope ? [scope] : [] }] } }, async args => {
@@ -30,7 +33,7 @@ const createServer = (identity: McpIdentity, origin: string) => {
 				return { content: [{ type: "text" as const, text: JSON.stringify(object) }], structuredContent: object }
 			} catch (error) {
 				const message = error instanceof HttpError ? error.message : error instanceof Error && "code" in error && error.code === "P2002" ? "A product with this barcode already exists. Search products and use its product_id." : "The operation failed. Check the input and retry with the same idempotency key."
-				return { isError: true, content: [{ type: "text" as const, text: message }] }
+				return { isError: true, content: [{ type: "text" as const, text: message }], ...(error instanceof MissingScopeError ? { _meta: { "mcp/www_authenticate": [insufficientScope(origin, error.scope)] } } : {}) }
 			}
 		})
 	}
@@ -44,16 +47,17 @@ const createServer = (identity: McpIdentity, origin: string) => {
 		const products = await db.client.product.findMany({ where: { name: { contains: input.query }, ...(input.barcode ? { barcode: input.barcode } : {}), ...(input.before_id ? { id: { lt: input.before_id } } : {}) }, orderBy: { id: "desc" }, take: input.limit + 1, select: { id: true, name: true, barcode: true, category: true, default_unit: true, is_perishable: true } })
 		return { products: products.slice(0, input.limit), next_before_id: products.length > input.limit ? products[input.limit - 1]!.id : null }
 	})
+	register("create_product", "Create a new product so it can be linked to receipts, inventory items or shopping list items. Search products first to avoid duplicates.", "products:write", createProductSchema, async input => bodyOf(await productsCollectionRoute(collectionRequest(input))))
 	register("list_receipt_groups", "Find an existing group to organize a receipt.", "products:read", z.object({ ...page, query: z.string().max(300).default("") }).strict(), async input => {
 		const groups = await db.client.group.findMany({ where: { name: { contains: input.query }, ...(input.before_id ? { id: { lt: input.before_id } } : {}) }, orderBy: { id: "desc" }, take: input.limit + 1, select: { id: true, name: true } })
 		return { groups: groups.slice(0, input.limit), next_before_id: groups.length > input.limit ? groups[input.limit - 1]!.id : null }
 	})
-	register("create_receipt", "Atomically create a receipt with all lines and an optional uploaded image_id. Each line requires product_id OR new_product (requires products:write). Preserve the printed total and resolve unreadable values. Reuse idempotency_key for retries.", "receipts:write", createReceiptSchema, async input => createReceipt(identity, input, origin))
+	register("create_receipt", "Atomically create a receipt with all lines and an optional uploaded image_id. Each line requires product_id (from search_products or create_product) OR new_product (requires products:write). Preserve the printed total and resolve unreadable values. Reuse idempotency_key for retries.", "receipts:write", createReceiptSchema, async input => createReceipt(identity, input, origin))
 	register("update_receipt", "Edit receipt header fields, keeping its existing lines and image.", "receipts:write", z.object({ receipt_id: idSchema, changes: z.object(receiptFields).partial().strict().refine(value => Object.keys(value).length > 0, "Provide changes") }).strict(), async ({ receipt_id, changes }) => {
 		await receiptDetailRoute(requestFor(receipt_id, "PATCH", changes))
 		return receiptResult(db.client, receipt_id, origin)
 	})
-	register("add_receipt_lines", "Append lines atomically. Reuse idempotency_key on retry. New products require products:write.", "receipts:write", z.object({ receipt_id: idSchema, lines: z.array(lineSchema).min(1).max(300), idempotency_key: z.string().min(1).max(100) }).strict(), async input => appendLines(identity, input, origin))
+	register("add_receipt_lines", "Append lines atomically. Reuse idempotency_key on retry. Each line requires product_id (from search_products or create_product) OR new_product (requires products:write).", "receipts:write", z.object({ receipt_id: idSchema, lines: z.array(lineSchema).min(1).max(300), idempotency_key: z.string().min(1).max(100) }).strict(), async input => appendLines(identity, input, origin))
 	register("update_receipt_line", "Edit one receipt line by ID. Prices may be null if unknown; negative prices can represent discounts.", "receipts:write", z.object({ line_id: idSchema, changes: z.object({ product_id: idSchema, quantity: z.number().positive().max(1_000_000), unit: z.string().trim().min(1).max(300), unit_price: amount.nullable(), line_total: amount.nullable() }).partial().strict().refine(value => Object.keys(value).length > 0, "Provide changes") }).strict(), async ({ line_id, changes }) => bodyOf(await receiptItemDetailRoute(requestFor(line_id, "PATCH", changes))))
 	register("delete_receipt_line", "Delete a receipt line and unlink inventory references to it. Inventory items are preserved.", "receipts:write", z.object({ line_id: idSchema }).strict(), async ({ line_id }) => bodyOf(await receiptItemDetailRoute(requestFor(line_id, "DELETE"))), false, true)
 	register("delete_receipt", "Delete a receipt, its lines and image, unlinking inventory references. Inventory items are preserved.", "receipts:write", z.object({ receipt_id: idSchema }).strict(), async ({ receipt_id }) => bodyOf(await receiptDetailRoute(requestFor(receipt_id, "DELETE"))), false, true)
@@ -81,7 +85,7 @@ export const mcpRoute = async (req: Request) => {
 		server = createServer(identity, origin)
 		if (body?.method === "tools/call") {
 			const scope = toolsScopes.get(body.params?.name)
-			if (scope && !identity.scope.split(" ").includes(scope)) return Response.json({ error: "insufficient_scope", scope }, { status: 403, headers: { "WWW-Authenticate": `Bearer error="insufficient_scope", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`, "Cache-Control": "no-store" } })
+			if (scope && !identity.scope.split(" ").includes(scope)) return Response.json({ error: "insufficient_scope", scope }, { status: 403, headers: { "WWW-Authenticate": insufficientScope(origin, scope), "Cache-Control": "no-store" } })
 		}
 		const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
 		await server.connect(transport)

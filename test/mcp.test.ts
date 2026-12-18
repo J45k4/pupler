@@ -598,3 +598,135 @@ test("deleting an account revokes its tokens and leaves abandoned image uploads 
 	await tool(admin.access_token, "prepare_receipt_image_upload", { filename: "next.png", content_type: "image/png" })
 	expect(existsSync(join(server.filesPath, path.path))).toBe(false)
 }, 20000)
+
+test("create_product MCP tool discovers metadata, creates products, validates input and handles duplicate barcodes", async () => {
+	server = await TestServer.start()
+	const { access_token: token } = await connect("products:read products:write inventory:write shopping_lists:read shopping_lists:write")
+	const sdk = new Client({ name: "test", version: "1" })
+	let basicId = 0
+	try {
+		await sdk.connect(new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }))
+		const { tools } = await sdk.listTools()
+		const resourceMetadata = await (await fetch(`${server.baseUrl}/.well-known/oauth-protected-resource/mcp`)).json() as { scopes_supported: string[] }
+		const advertisedScopes = new Set(tools.flatMap(item => ((item._meta as { securitySchemes?: Array<{ scopes?: string[] }> } | undefined)?.securitySchemes ?? []).flatMap(scheme => scheme.scopes ?? [])))
+		for (const scope of resourceMetadata.scopes_supported) expect(advertisedScopes.has(scope)).toBe(true)
+		const createProductTool = tools.find(item => item.name === "create_product")
+		expect(createProductTool).toBeDefined()
+		expect(createProductTool!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: false })
+		expect((createProductTool!._meta as any)?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["products:write"] }])
+		expect(createProductTool!.inputSchema).toMatchObject({ required: ["name", "category", "is_perishable"], additionalProperties: false })
+		const basic = await sdk.callTool({ name: "create_product", arguments: { name: "  Whole Milk  ", category: "  Dairy  ", barcode: null, default_unit: null, is_perishable: true, ingredient_id: null } })
+		expect(basic.isError).not.toBe(true)
+		expect(basic.structuredContent).toMatchObject({ name: "Whole Milk", category: "Dairy", barcode: null, default_unit: null, is_perishable: true, ingredient_id: null, ingredient: null })
+		basicId = (basic.structuredContent as { id: number }).id
+	} finally {
+		await sdk.close()
+	}
+	const ingredientId = sql(db => {
+		const now = "2026-10-01T00:00:00Z"
+		return Number(db.query("INSERT INTO ingredients (name, default_unit, created_at, updated_at) VALUES (?, ?, ?, ?)").run("Oats", "g", now, now).lastInsertRowid)
+	})
+	const detailed = await tool(token, "create_product", { name: "Rolled Oats", category: "Grains", barcode: "  6414893400012  ", default_unit: "g", is_perishable: false, ingredient_id: ingredientId })
+	expect(detailed.body.result.isError).not.toBe(true)
+	const detailedId = detailed.body.result.structuredContent.id as number
+	expect(detailed.body.result.structuredContent).toMatchObject({ name: "Rolled Oats", category: "Grains", barcode: "6414893400012", default_unit: "g", is_perishable: false, ingredient_id: ingredientId, ingredient: { id: ingredientId, name: "Oats", default_unit: "g" } })
+	expect((await tool(token, "search_products", { query: "Whole" })).body.result.structuredContent.products).toMatchObject([{ id: basicId, name: "Whole Milk" }])
+	expect((await tool(token, "search_products", { barcode: "6414893400012" })).body.result.structuredContent.products).toMatchObject([{ id: detailedId, name: "Rolled Oats" }])
+	const receiptOnly = await connect("receipts:read receipts:write products:read")
+	const receipt = await tool(receiptOnly.access_token, "create_receipt", { store_name: "Corner Market", purchased_at: "2026-10-01T12:00:00Z", currency: "EUR", total_amount: 3.5, idempotency_key: "use-created-product", lines: [{ product_id: detailedId, quantity: 1, unit: "g", unit_price: 3.5, line_total: 3.5 }] })
+	expect(receipt.body.result.isError).not.toBe(true)
+	expect(receipt.body.result.structuredContent.receipt_items[0].product_id).toBe(detailedId)
+	const appended = await tool(receiptOnly.access_token, "add_receipt_lines", { receipt_id: receipt.body.result.structuredContent.id, idempotency_key: "append-created-product", lines: [{ product_id: basicId, quantity: 1, unit: "l", unit_price: 1.5, line_total: 1.5 }] })
+	expect(appended.body.result.isError).not.toBe(true)
+	expect(appended.body.result.structuredContent.receipt_items.map((line: any) => line.product_id)).toEqual([detailedId, basicId])
+	const inventoryItem = await tool(token, "create_inventory_item", { name: "Rolled Oats", quantity: 500, unit: "g", product_id: detailedId, ingredient_id: ingredientId })
+	expect(inventoryItem.body.result.isError).not.toBe(true)
+	expect(inventoryItem.body.result.structuredContent.product_id).toBe(detailedId)
+	const listId = (await tool(token, "create_shopping_list", { name: "Groceries" })).body.result.structuredContent.id
+	const listItem = await tool(token, "create_shopping_list_item", { list_id: listId, name: "Whole Milk", product_id: basicId })
+	expect(listItem.body.result.isError).not.toBe(true)
+	expect(listItem.body.result.structuredContent.product_id).toBe(basicId)
+	const duplicate = await tool(token, "create_product", { name: "Duplicate Oats", category: "Grains", barcode: "  6414893400012  ", is_perishable: false })
+	expect(duplicate.body.result.isError).toBe(true)
+	expect(duplicate.body.result.content[0].text).toBe("A product with this barcode already exists. Search products and use its product_id.")
+	for (const args of [
+		{ name: "Bad ref", category: "Food", is_perishable: false, ingredient_id: 999999 },
+		{ name: "Bad ref", category: "Food", is_perishable: false, ingredient_id: 0 },
+		{ name: "   ", category: "Food", is_perishable: false },
+		{ name: "Bread", category: "   ", is_perishable: false },
+		{ name: "Bread", category: "Bakery", barcode: "", is_perishable: false },
+		{ name: "Bread", category: "Bakery", barcode: "   ", is_perishable: false },
+		{ name: "Bread", category: "Bakery", default_unit: "", is_perishable: false },
+		{ name: "Bread", category: "Bakery", default_unit: "   ", is_perishable: false },
+		{ name: "Bread", category: "Bakery" },
+		{ name: "Bread", category: "Bakery", is_perishable: false, extra: true },
+	]) expect((await tool(token, "create_product", args)).body.result.isError).toBe(true)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM products").get())).toEqual({ count: 2 })
+}, 30000)
+
+test("products:write enforces OAuth scope, returns step-up challenge and updates live on grant edit", async () => {
+	server = await TestServer.start()
+	const readOnly = await connect("products:read")
+	const receiptWriter = await connect("receipts:read receipts:write products:read")
+	for (const token of [readOnly.access_token, receiptWriter.access_token]) {
+		const denied = await tool(token, "create_product", { name: "Butter", category: "Dairy", is_perishable: true })
+		expect(denied.response.status).toBe(403)
+		expect(denied.body).toEqual({ error: "insufficient_scope", scope: "products:write" })
+		expect(denied.response.headers.get("www-authenticate")).toContain('error="insufficient_scope"')
+		expect(denied.response.headers.get("www-authenticate")).toContain('scope="products:write"')
+	}
+	const upload = (await tool(receiptWriter.access_token, "prepare_receipt_image_upload", { filename: "receipt.png", content_type: "image/png" })).body.result.structuredContent
+	expect((await fetch(upload.upload_url, { method: "PUT", body: png })).status).toBe(200)
+	const inlineCreate = { ...receiptInput("step-up-create-receipt"), image_id: upload.image_id }
+	const inlineDenied = await tool(receiptWriter.access_token, "create_receipt", inlineCreate)
+	expect(inlineDenied.response.status).toBe(200)
+	expect(inlineDenied.body.result.isError).toBe(true)
+	expect(inlineDenied.body.result._meta?.["mcp/www_authenticate"]?.[0]).toContain('error="insufficient_scope"')
+	expect(inlineDenied.body.result._meta?.["mcp/www_authenticate"]?.[0]).toContain('scope="products:write"')
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM receipts").get())).toEqual({ count: 0 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM products").get())).toEqual({ count: 0 })
+	expect(sql(db => db.query("SELECT consumed FROM mcp_uploads WHERE id = ?").get(upload.image_id))).toEqual({ consumed: 0 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM mcp_imports").get())).toEqual({ count: 0 })
+	const baselineProductId = sql(db => {
+		const now = "2026-10-01T00:00:00Z"
+		return Number(db.query("INSERT INTO products (name, category, is_perishable, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("Bread", "Bakery", 1, now, now).lastInsertRowid)
+	})
+	const baselineReceipt = (await tool(receiptWriter.access_token, "create_receipt", { store_name: "Baseline", purchased_at: "2026-10-01T10:00:00Z", currency: "EUR", total_amount: 2, idempotency_key: "baseline-receipt", lines: [{ product_id: baselineProductId, quantity: 1, unit: "pcs", unit_price: 2, line_total: 2 }] })).body.result.structuredContent
+	const inlineAppend = { receipt_id: baselineReceipt.id, idempotency_key: "step-up-add-lines", lines: [{ new_product: { name: "Yogurt", category: "Dairy", is_perishable: true }, quantity: 1, unit: "pcs", unit_price: 2, line_total: 2 }] }
+	const appendDenied = await tool(receiptWriter.access_token, "add_receipt_lines", inlineAppend)
+	expect(appendDenied.response.status).toBe(200)
+	expect(appendDenied.body.result.isError).toBe(true)
+	expect(appendDenied.body.result._meta?.["mcp/www_authenticate"]?.[0]).toContain('error="insufficient_scope"')
+	expect(appendDenied.body.result._meta?.["mcp/www_authenticate"]?.[0]).toContain('scope="products:write"')
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM receipt_items WHERE receipt_id = ?").get(baselineReceipt.id))).toEqual({ count: 1 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM products").get())).toEqual({ count: 1 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM mcp_imports WHERE key = ?").get("step-up-add-lines"))).toEqual({ count: 0 })
+	const grantId = (sql(db => db.query("SELECT grant_id FROM oauth_tokens WHERE hash = ?").get(hash(receiptWriter.access_token))) as { grant_id: string }).grant_id
+	const expanded = await server.call<{ scope: string }>(`/api/auth/connections/${grantId}`, { method: "PATCH", body: { scope: "receipts:read receipts:write products:read products:write" } })
+	expect(expanded.response.status).toBe(200)
+	expect((await tool(receiptWriter.access_token, "get_account")).body.result.structuredContent.scopes).toContain("products:write")
+	const retriedCreate = await tool(receiptWriter.access_token, "create_receipt", inlineCreate)
+	expect(retriedCreate.body.result.isError).not.toBe(true)
+	expect(retriedCreate.body.result.structuredContent.picture_file_id).not.toBeNull()
+	expect(retriedCreate.body.result.structuredContent.receipt_items).toHaveLength(1)
+	const retriedAppend = await tool(receiptWriter.access_token, "add_receipt_lines", inlineAppend)
+	expect(retriedAppend.body.result.isError).not.toBe(true)
+	expect(retriedAppend.body.result.structuredContent.receipt_items).toHaveLength(2)
+	const created = await tool(receiptWriter.access_token, "create_product", { name: "Butter", category: "Dairy", is_perishable: true })
+	expect(created.response.status).toBe(200)
+	expect(created.body.result.isError).not.toBe(true)
+	expect(created.body.result.structuredContent.name).toBe("Butter")
+	for (const badScope of ["inventory:write", ""]) {
+		expect((await postForm("/oauth/token", { grant_type: "refresh_token", refresh_token: receiptWriter.refresh_token, client_id: receiptWriter.client_id, resource: `${server.baseUrl}/mcp`, scope: badScope })).status).toBe(400)
+	}
+	const refreshed = await postForm("/oauth/token", { grant_type: "refresh_token", refresh_token: receiptWriter.refresh_token, client_id: receiptWriter.client_id, resource: `${server.baseUrl}/mcp`, scope: "products:read receipts:read receipts:write" })
+	expect(refreshed.status).toBe(200)
+	const nextTokens = await refreshed.json() as { access_token: string; refresh_token: string; scope: string }
+	expect(nextTokens.scope.split(" ")).toContain("products:write")
+	const shrunk = await server.call<{ scope: string }>(`/api/auth/connections/${grantId}`, { method: "PATCH", body: { scope: "receipts:read receipts:write products:read" } })
+	expect(shrunk.response.status).toBe(200)
+	const revoked = await tool(nextTokens.access_token, "create_product", { name: "Cheese", category: "Dairy", is_perishable: true })
+	expect(revoked.response.status).toBe(403)
+	expect(revoked.body).toEqual({ error: "insufficient_scope", scope: "products:write" })
+	expect((await postForm("/oauth/token", { grant_type: "refresh_token", refresh_token: nextTokens.refresh_token, client_id: receiptWriter.client_id, resource: `${server.baseUrl}/mcp`, scope: "products:write" })).status).toBe(400)
+}, 30000)

@@ -9,7 +9,7 @@ export const scopes = {
 	"receipts:read": "View receipts, their lines and images",
 	"receipts:write": "Create, edit and delete receipts, lines and images",
 	"products:read": "Search products and receipt groups",
-	"products:write": "Create products for receipt lines",
+	"products:write": "Create products",
 	"inventory:read": "View inventory items and containers",
 	"inventory:write": "Add, edit, consume and delete inventory items and containers",
 	"shopping_lists:read": "View shopping lists and their items",
@@ -74,9 +74,15 @@ export const authenticateMcp = async (req: Request) => {
 	return record.grant
 }
 
+export class MissingScopeError extends HttpError {
+	constructor(readonly scope: Scope) {
+		super(403, `Missing permission: ${scope}. Enable this permission for the connected app or reconnect.`)
+	}
+}
+
 export type McpIdentity = Awaited<ReturnType<typeof authenticateMcp>>
 export const requireScope = (identity: McpIdentity, scope: Scope) => {
-	if (!identity.scope.split(" ").includes(scope)) throw new HttpError(403, `Missing permission: ${scope}. Reconnect with this permission enabled.`)
+	if (!identity.scope.split(" ").includes(scope)) throw new MissingScopeError(scope)
 }
 
 export const challenge = (req: Request) => Response.json({ error: "unauthorized" }, {

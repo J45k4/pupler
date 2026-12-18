@@ -6,7 +6,7 @@ import { inventoryItemDetailSelect } from "../api/reference-details"
 import { db } from "../db"
 import type { Scope } from "../oauth/core"
 import { idSchema } from "./receipts"
-import { bodyOf, requestFor } from "./requests"
+import { bodyOf, collectionRequest, requestFor } from "./requests"
 
 type Register = <S extends z.ZodType>(name: string, description: string, scope: Scope | null, schema: S, handler: (args: z.output<S>) => Promise<unknown>, image?: boolean, destructive?: boolean) => void
 const page = { limit: z.number().int().min(1).max(100).default(30), before_id: idSchema.optional() }
@@ -19,7 +19,6 @@ const validateRefs = async (refs: { container_id?: number | null, parent_contain
 	for (const id of [refs.container_id, refs.parent_container_id]) if (id && !await db.client.inventoryContainer.findUnique({ where: { id } })) throw new HttpError(404, "Inventory container not found")
 	if (refs.receipt_item_id && !await db.client.receiptItem.findUnique({ where: { id: refs.receipt_item_id } })) throw new HttpError(404, "Receipt line not found")
 }
-const collectionRequest = (body: unknown) => new Request("http://pupler.internal/resource", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
 const itemDetail = (itemId: number) => db.client.inventoryItem.findUnique({ where: { id: itemId }, select: inventoryItemDetailSelect })
 
 export const registerInventoryTools = (register: Register) => {
