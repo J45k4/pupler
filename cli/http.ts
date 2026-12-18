@@ -28,7 +28,7 @@ const requestHeaders = (body?: unknown) => ({
 
 const storeSessionCookie = (response: Response) => {
 	const setCookie = response.headers.get("set-cookie")
-	const match = setCookie?.match(/pupler_session=[^;]+/)
+	const match = setCookie?.match(/pupler_(?:flex_)?session=[^;]+/)
 	if (match) sessionCookie = match[0]
 }
 

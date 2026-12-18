@@ -1,0 +1,130 @@
+import "resources.flex";
+
+fn save_member(name, list, target, role, raw) {
+	let row = j_object();
+	if raw { row = record(member_table(name), raw); }
+	if shopping(name) {
+		if j_kind(role) != 2 || (!m_eq(j_value(role), "viewer") && !m_eq(j_value(role), "editor")) { return field_error("role"); }
+	} else if j_kind(role) != 1 || (j_value(role) != 1 && j_value(role) != 2) { return field_error("role"); }
+	put(row, list_key(name), j_number(list));
+	put(row, "user_id", j_number(target));
+	put(row, "role", j_new(j_kind(role), j_value(role)));
+	set_default(row, "hidden", boolean(0));
+	return save(member_table(name), raw, row);
+}
+
+fn own_list(name, id) {
+	let role = j_number(2);
+	if shopping(name) { role = j_text("editor"); }
+	return save_member(name, id, user_id(), role, 0);
+}
+
+fn default_list(name, title) {
+	let row = get(name, 1);
+	if !row {
+		row = j_object();
+		put(row, "name", j_text(title));
+		if !save(name, 0, row) { return 0; }
+	}
+	return own_list(name, ident(row));
+}
+
+fn change_list(name, before, row, body) {
+	if j_get(body, "hidden") {
+		if !before || j_kind(j_get(body, "hidden")) != 5 { return field_error("hidden"); }
+		let raw = member_for(name, row);
+		let member = record(member_table(name), raw);
+		if !member { return missing(); }
+		put(member, "hidden", boolean(truth(body, "hidden")));
+		if !save(member_table(name), raw, member) { return 0; }
+	}
+	if !before || j_get(body, "name") {
+		if before && !may_edit(name, row) { return denied(); }
+		if !save(name, before, row) { return 0; }
+		if !before && !own_list(name, ident(row)) { return 0; }
+	}
+	return exposed(name, row);
+}
+
+fn list_detail(name, id) {
+	let row = get(name, id);
+	if !visible(name, row) { return missing(); }
+	let members = j_add(row, "members", j_array());
+	let rows = scan(member_table(name));
+	let i = 0;
+	while i < count(rows) {
+		let raw = at(rows, i);
+		if word(raw, 0) == id {
+			let member = project_fields(record(member_table(name), raw), "user_id role created_at");
+			j_add(member, "user", project_fields(get("users", word(raw, 1)), "id name username"));
+			j_add(members, 0, member);
+		}
+		i = i + 1;
+	}
+	return exposed(name, row);
+}
+
+fn membership(name, id, target, method, body) {
+	let who = member_raw(name, id, user_id());
+	if !who { return missing(); }
+	if !editor(name, who) { return denied(); }
+	if m_eq(method, "GET") && !target {
+		let result = j_object();
+		j_add(result, "list_id", j_number(id));
+		let candidates = j_add(result, "users", j_array());
+		let rows = scan("users");
+		let i = 0;
+		while i < count(rows) {
+			let row = record("users", at(rows, i));
+			if m_len(field(row, "username")) && !member_raw(name, id, ident(row)) {
+				j_add(candidates, 0, project_fields(row, "id name username"));
+			}
+			i = i + 1;
+		}
+		return result;
+	}
+	if m_eq(method, "POST") && !target {
+		if !only_fields(body, "username role") { return 0; }
+		let user = find_text("users", "username", trim(j_string(body, "username")));
+		if !user { return missing(); }
+		if member_raw(name, id, ident(user)) { return fail(409, "Already a member."); }
+		if !save_member(name, id, ident(user), j_get(body, "role"), 0) { return 0; }
+		status = 201;
+	} else if target && (m_eq(method, "PATCH") || m_eq(method, "DELETE")) {
+		let raw = member_raw(name, id, target);
+		if !raw { return missing(); }
+		if target == user_id() { return fail(400, "You cannot change your own access."); }
+		if m_eq(method, "DELETE") {
+			remove_row(member_table(name), raw);
+			status = 204;
+			return nothing();
+		}
+		if !only_fields(body, "role") || !save_member(name, id, target, j_get(body, "role"), raw) { return 0; }
+	} else { return fail(405, "Method not allowed."); }
+	return list_detail(name, id);
+}
+
+fn validate_item(name, before, row, body) {
+	if before && j_get(body, list_key(name)) && j_integer(row, list_key(name)) != word(before, 1) {
+		return fail(400, "Items cannot change lists.");
+	}
+	if !visible(name, row) { return missing(); }
+	if !may_edit(name, row) { return denied(); }
+	if shopping(name) {
+		if !j_get(row, "done") { return field_error("done"); }
+		let removed = j_get(body, "removed");
+		if removed && j_kind(removed) != 5 { return field_error("removed"); }
+		if truth(body, "removed") {
+			if truth(body, "done") { return fail(400, "An item cannot be both bought and removed."); }
+			if !m_len(field(row, "removed_at")) { put(row, "removed_at", j_text(now_iso())); }
+			put(row, "done", boolean(0));
+		} else if removed || truth(body, "done") { put(row, "removed_at", nothing()); }
+	} else {
+		set_default(row, "status", j_number(1));
+		let state = j_integer(row, "status");
+		if state < 1 || state > 3 { return field_error("status"); }
+		if state == 1 { put(row, "completed_at", nothing()); }
+		else if state == 2 && !m_len(field(row, "completed_at")) { put(row, "completed_at", j_text(now_iso())); }
+	}
+	return 1;
+}

@@ -1,0 +1,1725 @@
+import { afterEach, expect, test } from "bun:test"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { acknowledge, attempt, calendarBounds, deviceReport, enqueue, fromFields, nextChange, newState, viewOf } from "../web/device-model.js"
+import { calendarLanes, selectedRange } from "../web/calendar.js"
+import { createCipheriv, createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
+import { isoCBOR } from "@simplewebauthn/server/helpers"
+import { Database } from "bun:sqlite"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { migrateDatabase } from "../../src/migrations"
+
+let server: ReturnType<typeof Bun.spawn> | undefined
+let base = ""
+let root = ""
+let owner = ""
+const credentials = { username: "test", name: "Test", password: "A test password!" }
+
+async function stop() {
+	if (server) {
+		server.kill()
+		await server.exited
+		server = undefined
+	}
+}
+
+afterEach(async () => {
+	await stop()
+	if (root) rmSync(root, { recursive: true, force: true })
+	root = ""
+	owner = ""
+})
+
+function temporary() {
+	root = mkdtempSync(join(tmpdir(), "pupler-native-"))
+	return join(root, "pupler.flexdb")
+}
+
+async function start(path = temporary(), env: Record<string, string> = {}) {
+	const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, routes: { "/": new Response("ok") } })
+	const port = String(probe.port)
+	await probe.stop(true)
+	base = "http://127.0.0.1:" + port
+	// Exercise the packaged server from an empty directory on every test.
+	server = Bun.spawn([join(import.meta.dir, "../../dist/pupler-flex"), port, path], {
+		cwd: root, stdout: "ignore", stderr: "inherit",
+		env: { ...process.env, PUBLIC_ORIGIN: undefined, TRUSTED_PROXY_IPS: undefined, PUPLER_ENCRYPTION_KEY: "", PUPLER_FLEX_JOBS: "", PUPLER_DISABLE_JOB_WORKER: "true", ...env },
+	})
+	for (let i = 0; i < 150; i++) {
+		try {
+			if ((await fetch(base + "/health")).ok) return path
+		} catch {}
+		if (server.exitCode !== null) throw new Error("Native server exited during startup")
+		await Bun.sleep(20)
+	}
+	throw new Error("Native server did not start")
+}
+
+async function request(path: string, method = "GET", data?: object, cookie = owner, headers: Record<string, string> = {}) {
+	const response = await fetch(base + "/api/" + path, {
+		method, headers: { Cookie: cookie, "Content-Type": "application/json", ...headers },
+		body: data ? JSON.stringify(data) : undefined,
+	})
+	const text = await response.text()
+	return { status: response.status, cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "", data: text ? JSON.parse(text) : null }
+}
+
+async function setup(env: Record<string, string> = {}) {
+	const path = await start(temporary(), env)
+	const result = await request("auth/setup", "POST", credentials)
+	expect(result.status).toBe(201)
+	expect(result.data.user.is_admin).toBe(true)
+	owner = result.cookie
+	return path
+}
+
+async function member() {
+	const user = { ...credentials, username: "other", name: "Other" }
+	expect((await request("users", "POST", user)).status).toBe(201)
+	return (await request("auth/login", "POST", user, "")).cookie
+}
+
+test("first account, authorization, origin, tokens and session revocation", async () => {
+	await setup()
+	expect((await request("auth/setup", "POST", credentials, "")).status).toBe(409)
+	expect((await request("auth/session", "GET", undefined, "")).status).toBe(401)
+	expect((await request("groups", "POST", { name: "ignored" }, owner, { Origin: "https://other.invalid" })).status).toBe(403)
+	expect((await request("groups")).data).toEqual([])
+	expect((await request("users")).data[0]).not.toHaveProperty("password_hash")
+	expect((await request("users/1", "PATCH", { password: "" })).status).toBe(400)
+	const other = await member()
+	expect((await request("users", "GET", undefined, other)).status).toBe(403)
+	const result = await request("auth/api-keys", "POST", { name: "test" })
+	expect(result.data.last_used_at).toBeNull()
+	const bearer = { Authorization: "Bearer " + result.data.key }
+	expect((await request("products", "GET", undefined, "", bearer)).status).toBe(200)
+	expect((await request("auth/api-keys")).data[0].last_used_at).toBeString()
+	expect((await request("auth/api-keys", "GET", undefined, "", bearer)).status).toBe(403)
+	expect((await request("auth/api-keys")).data[0]).not.toHaveProperty("key_hash")
+	expect((await request("auth/api-keys/" + result.data.id, "DELETE")).status).toBe(204)
+	expect((await request("products", "GET", undefined, owner, bearer)).status).toBe(401)
+	expect((await request("auth/logout", "POST", {})).status).toBe(204)
+	expect((await request("auth/session")).status).toBe(401)
+})
+
+test("native CLI uses the standalone server with a revocable API key and protects output files", async () => {
+	await setup()
+	const config = join(root, "config.json")
+	const apiKey = (await request("auth/api-keys", "POST", { name: "CLI" })).data
+	const cli = (...args: string[]) => Bun.spawnSync([join(import.meta.dir, "../../dist/pupler-cli-flex"), "--json", ...args], {
+		cwd: root,
+		env: { PUPLER_CONFIG_PATH: config, PUPLER_API_KEY: apiKey.key, HOME: root },
+	})
+	expect(cli("config", "set-url", base).exitCode).toBe(0)
+	const saved = readFileSync(config, "utf8")
+	for (const url of ["https://user:password@testing.invalid", "https://example.test/other", "http://localhost:90000", "https://example..test", "http://[::1].test"]) {
+		expect(cli("config", "set-url", url).exitCode).toBe(1)
+		expect(readFileSync(config, "utf8")).toBe(saved)
+	}
+	const product = cli("products", "create", "--name", "Juice", "--category", "Drinks", "--is-perishable", "false")
+	expect(product.exitCode).toBe(0)
+	const id = String(JSON.parse(product.stdout.toString()).id)
+	const bytes = readFileSync("src/web/favicon.png")
+	writeFileSync(join(root, "input.png"), bytes)
+	expect(cli("products", "picture", "upload", id, "--file", "input.png").exitCode).toBe(0)
+	const get = () => cli("products", "picture", "get", id, "--output", "output.png")
+	expect(get().exitCode).toBe(0)
+	expect(readFileSync(join(root, "output.png"))).toEqual(bytes)
+	writeFileSync(join(root, "output.png"), "keep")
+	expect(get().exitCode).toBe(1)
+	expect(readFileSync(join(root, "output.png"), "utf8")).toBe("keep")
+	expect((await request("auth/api-keys/" + apiKey.id, "DELETE")).status).toBe(204)
+	const rejected = cli("products", "list")
+	expect(rejected.exitCode).toBe(1)
+	expect(rejected.stderr.toString()).not.toContain(apiKey.key)
+	const unrelated = JSON.stringify({ custom: true })
+	writeFileSync(config, unrelated)
+	expect(cli("config", "clear-url").exitCode).toBe(1)
+	expect(cli("config", "set-url", base).exitCode).toBe(1)
+	expect(readFileSync(config, "utf8")).toBe(unrelated)
+})
+
+test("PUT replaces optional fields while PATCH preserves them and missing required values roll back", async () => {
+	await setup()
+	const created = (await request("products", "POST", {
+		name: "Juice", category: "Drinks", barcode: "123", default_unit: "l", is_perishable: true,
+	})).data
+	const patched = await request("products/1", "PATCH", { name: "Orange juice" })
+	expect(patched.data).toMatchObject({ name: "Orange juice", barcode: "123", default_unit: "l" })
+	expect((await request("products/1", "PUT", { name: "Soda", category: "Drinks" })).status).toBe(400)
+	expect((await request("products/1")).data).toEqual(patched.data)
+	const replaced = await request("products/1", "PUT", { name: "Soda", category: "Drinks", is_perishable: false })
+	expect(replaced.status).toBe(200)
+	expect(replaced.data).toMatchObject({ name: "Soda", barcode: null, default_unit: null, is_perishable: false, created_at: created.created_at })
+	await request("shopping-lists", "POST", { name: "Party" })
+	await request("shopping-list-items", "POST", { shopping_list_id: 2, name: "Drink", quantity: 1, unit: "can", done: false, notes: "Cold", product_id: 1 })
+	const values = { name: "Soda", quantity: 3, unit: "can", done: false }
+	expect((await request("shopping-list-items/1", "PUT", { ...values, shopping_list_id: 1 })).status).toBe(400)
+	expect((await request("shopping-list-items/1", "PUT", values)).data).toMatchObject({ ...values, shopping_list_id: 2, product_id: null, notes: null })
+	const other = await member()
+	const project_id = (await request("projects", "POST", { name: "Maps" })).data.id
+	const started_at = "2026-03-10T09:00:00.000Z"
+	const ended_at = "2026-03-10T10:00:00.000Z"
+	const point = { project_id, started_at, ended_at }
+	expect((await request("time-entries", "POST", point)).data.user_id).toBeNull()
+	expect((await request("time-entries", "POST", { ...point, description: "Test" }, other)).data.user_id).toBe(2)
+	expect((await request("time-entries/2", "PUT", point, other)).data).toMatchObject({ ...point, user_id: 2, description: null })
+	expect((await request("time-entries/2", "PUT", { user_id: 1 }, other)).status).toBe(403)
+})
+
+test("catalog sorting orders names, active projects and decimal values", async () => {
+	await setup()
+	const colors = ["#ba5a31", "#2d7c6f", "#6f5aa8", "#b7791f", "#3f6f9f"]
+	for (const name of ["Honey", "Apple", "Apple", "Ääni ⌚", "Bakery 🍞"]) {
+		await request("products", "POST", { is_perishable: false, name, category: "Food" })
+		const created = await request("projects", "POST", { name, archived_at: name === "Apple" ? "2026-01-02T00:00:00Z" : null })
+		expect(created.data.color).toBe(colors[Array.from(name).reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % colors.length])
+	}
+	const ids = async (path: string) => (await request(path)).data.map((r: { id: number }) => r.id)
+	expect(await ids("products")).toEqual([2, 3, 5, 1, 4])
+	expect(await ids("products?sort=id&offset=2&limit=2")).toEqual([3, 4])
+	expect(await ids("projects")).toEqual([5, 1, 4, 2, 3])
+	for (const total_amount of [10.5, 0, -4.25, 2.25, null]) {
+		await request("receipts", "POST", { store_name: "Cafe", purchased_at: "2026-03-10T10:15:00Z", currency: "EUR", total_amount })
+	}
+	expect(await ids("receipts?sort=total_amount")).toEqual([5, 3, 2, 4, 1])
+	expect(await ids("receipts?sort=total_amount&order=desc")).toEqual([1, 4, 2, 3, 5])
+})
+
+test("private lists, viewer and editor roles, hiding, soft removal and restoration", async () => {
+	await setup()
+	const other = await member()
+	const input = { name: "Leipä 🍞", quantity: 1.25, unit: "kg", done: false }
+	expect((await request("shopping-list-items", "POST", input)).data).toMatchObject(input)
+	expect((await request("shopping-list-items", "GET", undefined, other)).data).toEqual([])
+	expect((await request("shopping-list-items/1", "GET", undefined, other)).status).toBe(404)
+	expect((await request("shopping-lists/1/members", "POST", { username: "other", role: "viewer" })).status).toBe(201)
+	expect((await request("shopping-list-items/1", "PATCH", { done: true }, other)).status).toBe(403)
+	expect((await request("shopping-lists/1", "PATCH", { hidden: true, name: "unauthorized" }, other)).status).toBe(403)
+	expect((await request("shopping-lists/1", "GET", undefined, other)).data.hidden).toBe(false)
+	expect((await request("shopping-lists/1", "PATCH", { hidden: true }, other)).data.hidden).toBe(true)
+	expect((await request("shopping-lists/1")).data.hidden).toBe(false)
+	await request("shopping-lists/1/members/2", "PATCH", { role: "editor" })
+	expect((await request("shopping-list-items/1", "PATCH", { done: true }, other)).data.done).toBe(true)
+	expect((await request("shopping-list-items/1", "PATCH", { removed: true })).data.done).toBe(false)
+	expect((await request("shopping-list-items")).data).toEqual([])
+	expect((await request("shopping-list-items?removed=true")).data).toHaveLength(1)
+	expect((await request("shopping-list-items/1", "PATCH", { removed: false })).data.removed_at).toBeNull()
+	expect((await request("shopping-lists/1/members/2", "DELETE")).status).toBe(204)
+	expect((await request("shopping-list-items/1", "GET", undefined, other)).status).toBe(404)
+	expect((await request("todos", "POST", { todo_list_id: 1, title: "Test" })).status).toBe(201)
+	expect((await request("todos/1", "PATCH", { status: 2 })).data.completed_at).toBeTruthy()
+	expect((await request("todos/1", "PATCH", { status: 1 })).data.completed_at).toBeNull()
+	expect((await request("todos", "GET", undefined, other)).data).toEqual([])
+})
+
+test("timers enforce ownership and project assignment, switch atomically and survive restart", async () => {
+	const path = await setup()
+	const other = await member()
+	await request("clients", "POST", { name: "Company" })
+	await request("projects", "POST", { name: "Project", client_id: 1 })
+	const started_at = "2026-03-10T09:00:00+02:00"
+	const later = "2026-03-10T08:30:00.000Z"
+	expect((await request("time-entries/start", "POST", { started_at })).data.started_at).toBe("2026-03-10T07:00:00.000Z")
+	expect((await request("time-entries/1/stop", "POST", { ended_at: later })).status).toBe(400)
+	expect((await request("time-entries/start", "POST", { started_at: later, project_id: 1 })).status).toBe(400)
+	expect((await request("time-entries/1", "PATCH", { project_id: 1 }, other)).status).toBe(404)
+	expect((await request("time-entries/start", "POST", { user_id: 1 }, other)).status).toBe(403)
+	expect((await request("time-entries/1", "PATCH", { project_id: 1 })).status).toBe(200)
+	expect((await request("time-entries/start", "POST", { started_at: later, project_id: 1 })).status).toBe(201)
+	expect((await request("time-entries/1")).data.ended_at).toBe(later)
+	await stop()
+	await start(path)
+	expect((await request("time-entries?running=true")).data.map((r: { id: number }) => r.id)).toEqual([2])
+	expect((await request("time-entries/2/stop", "POST", { ended_at: "2026-03-10T09:00:00Z" })).status).toBe(200)
+	expect((await request("time-entries?running=true")).data).toEqual([])
+	expect((await request("time-entries", "GET", undefined, other)).data).toEqual([])
+})
+
+test("immediate timer stops still produce positive durations without rewriting supplied times", async () => {
+	await setup()
+	const project_id = (await request("projects", "POST", { name: "Quick" })).data.id
+	for (let i = 0; i < 12; i++) {
+		const row = (await request("time-entries/start", "POST", { project_id })).data
+		const stop = await request("time-entries/" + row.id + "/stop", "POST", {})
+		expect(stop.status).toBe(200)
+		expect(Date.parse(stop.data.ended_at)).toBeGreaterThan(Date.parse(row.started_at))
+	}
+	const start = "2026-03-10T10:00:00Z"
+	const manual = await request("time-entries", "POST", { project_id, started_at: start, ended_at: start })
+	expect(manual.status).toBe(400)
+})
+
+test("SQLite migration preserves sparse IDs, sequence high water marks, credentials and relations", async () => {
+	const target = temporary()
+	const source = join(root, "legacy.sqlite")
+	migrateDatabase(source)
+	const sqlite = new Database(source)
+	const now = "2026-04-04T20:22:23.123Z"
+	sqlite.run("INSERT INTO users (id,name,username,password_hash,is_admin,created_at,updated_at) VALUES (9,?,?,?,1,?,?)", [credentials.name, credentials.username, await Bun.password.hash(credentials.password), now, now])
+	sqlite.run("INSERT INTO clients VALUES (41,'Example','#abcdef',NULL,?,?)", [now, now])
+	sqlite.run("INSERT INTO projects(id,name,client_id,color,created_at,updated_at) VALUES (77,'Migrated',41,'#fedcba',?,?)", [now, now])
+	sqlite.run("UPDATE sqlite_sequence SET seq=123 WHERE name='projects'")
+	sqlite.close()
+	const original = readFileSync(source)
+	const run = () => Bun.spawnSync(["dist/pupler-import", source, target])
+	expect(run().exitCode).toBe(0)
+	const destination = readFileSync(target)
+	expect(run().exitCode).toBe(1)
+	expect(readFileSync(target)).toEqual(destination)
+	expect(readFileSync(source)).toEqual(original)
+	await start(target)
+	owner = (await request("auth/login", "POST", credentials, "")).cookie
+	expect((await request("projects/77")).data.client.name).toBe("Example")
+	expect((await request("projects", "POST", { name: "Next" })).data.id).toBe(124)
+})
+
+test("import failure leaves no destination and does not change the source", () => {
+	const target = temporary()
+	const source = join(root, "invalid.sqlite")
+	writeFileSync(source, "bad fixture")
+	expect(Bun.spawnSync(["dist/pupler-import", source, target]).exitCode).toBe(1)
+	expect(existsSync(target)).toBe(false)
+	expect(readFileSync(source, "utf8")).toBe("bad fixture")
+})
+
+test("timer shortcuts combine private pins with frequent active projects and suggested descriptions", async () => {
+	await setup()
+	const other = await member()
+	const project = (await request("projects", "POST", { name: "Active" })).data
+	const archived = (await request("projects", "POST", { name: "Old" })).data
+	const pin = (description: string, method = "PUT", cookie = owner, project_id: number | null = project.id) =>
+		request("time-quick-actions", method, { project_id, description }, cookie)
+	const add = async (description: string, day: number, project_id = project.id, cookie = owner) => {
+		const date = "2026-03-" + String(day).padStart(2, "0")
+		const result = await request("time-entries", "POST", {
+			description, project_id, user_id: cookie === owner ? 1 : 2, started_at: date + "T10:00:00Z", ended_at: date + "T10:30:00Z",
+		}, cookie)
+		expect(result.status).toBe(201)
+	}
+	for (let i = 1; i < 13; i++) await add("Meeting " + i, i)
+	await add("Meeting 1", 14)
+	await add("  Ääni  ", 15)
+	await add("ÄÄNI", 16)
+	await add("Closed", 17, archived.id)
+	await add("Private", 18, project.id, other)
+	expect((await request("projects/" + archived.id, "PATCH", { archived_at: "2026-03-19T10:00:00Z" })).status).toBe(200)
+	expect((await pin("Private", "PUT", other)).status).toBe(204)
+	expect((await pin("Meeting 3")).status).toBe(204)
+	expect((await pin("Personal", "PUT", owner, null)).status).toBe(204)
+	const actions = async () => (await request("time-entries?view=timer&user_id=1")).data.quick_actions
+	const rows = await actions()
+	expect(rows).toHaveLength(8)
+	expect(rows[0]).toMatchObject({ description: "Personal", starred: true, project_id: null })
+	expect(rows[1]).toMatchObject({ description: "Meeting 3", starred: true, entry_count: 1, total_seconds: 1800 })
+	expect(rows[2]).toMatchObject({ description: "Meeting 1", starred: false, entry_count: 2, total_seconds: 3600 })
+	expect(rows[3].description).toBe("ÄÄNI")
+	expect((await request("time-entries?view=timer", "GET", undefined, other)).data.quick_actions).toMatchObject([{ description: "Private", starred: true }])
+	const descriptions = "time-entries?view=descriptions&user_id=1&project_id=" + project.id
+	expect((await request(descriptions + "&q=" + encodeURIComponent("ää"))).data).toEqual([{ text: "ÄÄNI", count: 2, latest: "2026-03-16T10:00:00.000Z" }])
+	expect((await request(descriptions)).data).toHaveLength(12)
+	expect((await request(descriptions, "GET", undefined, other)).status).toBe(403)
+	expect((await pin("Meeting 3", "DELETE")).status).toBe(204)
+	for (let i = 1; i <= 8; i++) expect((await pin("Pin " + i)).status).toBe(204)
+	expect((await actions()).map((row: { description: string }) => row.description)).toEqual([
+		"Pin 8", "Pin 7", "Pin 6", "Pin 5", "Pin 4", "Pin 3", "Pin 2", "Pin 1", "Personal",
+	])
+})
+
+test("spending uses the selected time zone only for that request", async () => {
+	await setup({ TZ: "UTC" })
+	const product_id = (await request("products", "POST", { is_perishable: false, name: "Coffee", category: "Drink" })).data.id
+	const receipt_id = (await request("receipts", "POST", { store_name: "Cafe", purchased_at: "2026-01-31T23:30:00Z", currency: "EUR" })).data.id
+	expect((await request("receipt-items", "POST", { receipt_id, product_id, quantity: 1, unit: "pcs", line_total: 10 })).status).toBe(201)
+	const endpoint = "spending?range=all&to=2026-02-01T12:00:00Z"
+	const local = (await request(endpoint, "GET", undefined, owner + "; pupler_flex_tz=Europe/Helsinki")).data
+	expect(local.current_month_totals).toEqual([{ currency: "EUR", total: 10 }])
+	expect(local.daily_average_totals[0].day_count).toBe(1)
+	for (const suffix of ["", "; pupler_flex_tz=../../etc/passwd", "; pupler_flex_tz=UTC"]) {
+		const utc = (await request(endpoint, "GET", undefined, owner + suffix)).data
+		expect(utc.current_month_totals).toEqual([])
+		expect(utc.daily_average_totals[0].day_count).toBe(2)
+	}
+})
+
+test("device report boundaries start on Monday and include leap days and year changes", () => {
+	const week = calendarBounds(new Date(2027, 0, 3, 10), false)
+	expect(week).toHaveLength(8)
+	expect(week[0]).toBe(+new Date(2026, 11, 28))
+	expect(week[7]).toBe(+new Date(2027, 0, 4))
+	const february = calendarBounds(new Date(2028, 1, 21), true)
+	expect(february).toHaveLength(30)
+	expect(february[0]).toBe(+new Date(2028, 1, 1))
+	expect(february[29]).toBe(+new Date(2028, 2, 1))
+})
+
+test("calendar ranges preserve distinct instants through both Helsinki clock changes", () => {
+	const minute = 60_000
+	for (const [from, to, hours] of [
+		["2026-03-29T00:00:00+02:00", "2026-03-30T00:00:00+03:00", 23],
+		["2026-10-25T00:00:00+03:00", "2026-10-26T00:00:00+02:00", 25],
+	] as const) {
+		const a = Date.parse(from)
+		const b = Date.parse(to)
+		expect(b - a).toBe(hours * 60 * minute)
+		expect(selectedRange(a, b, b + minute, a - minute)).toEqual([a, b])
+		expect(selectedRange(a, b, a + 241 * minute, a + 178 * minute)).toEqual([a + 180 * minute, a + 240 * minute])
+		expect(selectedRange(a, b, b, b)).toEqual([b - 15 * minute, b])
+	}
+})
+
+test("overlapping calendar intervals reuse released lanes and reset after a gap", () => {
+	const intervals = [{ start: 5, end: 15 }, { start: 20, end: 21 }, { start: 0, end: 10 }, { start: 10, end: 16 }]
+	expect(calendarLanes(intervals)).toEqual([
+		{ start: 0, end: 10, lane: 0, count: 2 },
+		{ start: 5, end: 15, lane: 1, count: 2 },
+		{ start: 10, end: 16, lane: 0, count: 2 },
+		{ start: 20, end: 21, lane: 0, count: 1 },
+	])
+})
+
+test("time reports clip once per entry, group projects, and respect users and clock changes", async () => {
+	await setup()
+	const other = await member()
+	const client = (await request("clients", "POST", { name: "Team" })).data
+	for (const name of ["Alpha", "Beta"]) {
+		expect((await request("projects", "POST", { name, client_id: client.id })).status).toBe(201)
+	}
+	for (const [project_id, started_at, ended_at] of [
+		[1, "2026-10-24T20:00:00Z", "2026-10-25T02:00:00Z"],
+		[2, "2026-10-25T19:00:00Z", "2026-10-25T22:30:00Z"],
+		[1, "2026-10-25T22:30:00Z", "2026-10-26T01:00:00Z"],
+	]) {
+		expect((await request("time-entries", "POST", { user_id: 1, project_id, started_at, ended_at })).status).toBe(201)
+	}
+	const boundaries = ["2026-10-25T00:00:00+03:00", "2026-10-26T00:00:00+02:00", "2026-10-27T00:00:00+02:00"]
+	const route = "time-report?view=days&boundaries=" + encodeURIComponent(JSON.stringify(boundaries))
+	const report = (await request(route)).data
+	expect(report[0].total_seconds).toBe(8 * 3600)
+	expect(report[0].client_totals).toMatchObject([{ client_id: client.id, total_seconds: 28800, project_count: 2, entry_count: 2 }])
+	expect(report[0].project_totals.map((p: any) => p.total_seconds)).toEqual([18000, 10800])
+	expect(report[1].total_seconds).toBe(3 * 3600)
+	const saved = newState((await request("offline/snapshot")).data)
+	const bounds = boundaries.map(value => Date.parse(value))
+	const local = (now = bounds[2]) => deviceReport(viewOf(saved), bounds, now)
+	expect(saved.snapshot.incomplete_before).toBeNull()
+	expect(local().complete).toBe(true)
+	expect(local().days.map((day: { seconds: number }) => day.seconds)).toEqual(report.map((day: { total_seconds: number }) => day.total_seconds))
+	expect(local().total).toBe(11 * 3600)
+	expect(local().clients).toEqual([{ name: "Team", id: 1, seconds: 39600, count: 3 }])
+	enqueue(saved, "/api/time-entries/1", "PATCH", { ended_at: "2026-10-25T01:00:00Z" })
+	enqueue(saved, "/api/time-entries/3", "DELETE", {})
+	enqueue(saved, "/api/time-entries/start", "POST", { project_id: 1 }, "2026-10-26T01:30:00Z")
+	const changed = local(Date.parse("2026-10-26T02:00:00Z"))
+	expect(changed.total).toBe(8 * 3600)
+	expect(changed.days.map((row: { seconds: number }) => row.seconds)).toEqual([7 * 3600, 3600])
+	expect(changed.projects).toEqual([{ name: "Alpha", id: 1, seconds: 16200, count: 2 }, { name: "Beta", id: 2, seconds: 12600, count: 1 }])
+	saved.snapshot.incomplete_before = "2026-10-24T21:00:00Z"
+	expect(local().complete).toBe(true)
+	saved.snapshot.incomplete_before = "2026-10-24T21:00:01Z"
+	expect(local().complete).toBe(false)
+	saved.queue = []
+	expect(local().total).toBe(11 * 3600)
+	expect((await request("time-report?range=all")).data.total_seconds).toBe(12 * 3600)
+	expect((await request("time-report?range=all", "GET", undefined, other)).data.total_seconds).toBe(0)
+	expect((await request(route + "&user_id=1", "GET", undefined, other)).status).toBe(403)
+	expect((await request("time-report?view=days&boundaries=" + encodeURIComponent(JSON.stringify([boundaries[0], boundaries[2]])))).status).toBe(400)
+	expect((await request("time-report?range=all&from=" + boundaries[0])).status).toBe(400)
+})
+
+test("receipt search, combined filters, totals and stable pages agree across offsets, missing amounts and currencies", async () => {
+	await setup()
+	const group_id = (await request("groups", "POST", { name: "Home" })).data.id
+	const purchased_at = "2026-03-10T01:00:00.123Z"
+	for (const values of [
+		{ store_name: "MÄKI", group_id: null, currency: "GBP", total_amount: null },
+		{ store_name: "Mäki", group_id, currency: "USD", total_amount: 0 },
+		{ store_name: "Mäki", group_id, currency: "EUR", total_amount: 1.15 },
+		{ store_name: "Mäki", group_id, currency: "EUR", total_amount: null },
+		{ store_name: "Other", group_id, currency: "EUR", total_amount: 8 },
+		{ store_name: "Mäki", group_id, currency: "EUR", total_amount: 2.2, purchased_at: "2026-03-10T01:00:00.124Z" },
+	]) {
+		expect((await request("receipts", "POST", { purchased_at, ...values })).status).toBe(201)
+	}
+	const filters = new URLSearchParams({ q: " mäki ", before: "2026-03-10T03:00:00.124+02:00" })
+	const totals = (await request("receipts?view=totals&" + filters)).data
+	expect(totals).toEqual([
+		{ group_id: null, currency: "GBP", total_amount: null, receipt_count: 1, unknown_count: 1 },
+		{ group_id, currency: "EUR", total_amount: 1.15, receipt_count: 2, unknown_count: 1 },
+		{ group_id, currency: "USD", total_amount: 0, receipt_count: 1, unknown_count: 0 },
+	])
+	filters.set("group_id", String(group_id))
+	const page = "receipts?view=page&limit=2&" + filters
+	const { receipts, next_cursor } = (await request(page)).data
+	expect(receipts.map((row: { id: number }) => row.id)).toEqual([4, 3])
+	expect(next_cursor).toBeString()
+	const tail = (await request(page + "&cursor=" + next_cursor)).data
+	expect(tail.receipts.map((row: { id: number }) => row.id)).toEqual([2])
+	expect(tail.next_cursor).toBeNull()
+	expect((await request("receipts?view=page&q=%235")).data.receipts[0].store_name).toBe("Other")
+	for (const bad of ["group_id=0", "group_id=", "group_id=-1", "group_id=text", "cursor=", "before=bad", "limit=101", "q=" + "a".repeat(201)]) {
+		expect((await request("receipts?view=page&" + bad)).status).toBe(400)
+	}
+})
+
+test("linked purchases, spending totals, inventory usage and container cycles", async () => {
+	await setup()
+	const post = async (path: string, value: object) => {
+		const response = await request(path, "POST", value)
+		expect(response.status).toBe(201)
+		return response.data.id
+	}
+	const ingredient_id = await post("ingredients", { name: "Rye" })
+	const product_id = await post("products", { is_perishable: false, name: "Bread", category: "Food", ingredient_id, barcode: "123" })
+	const soap = await post("products", { is_perishable: false, name: "Soap", category: "Supplies" })
+	const purchase = (currency: string, purchased_at: string) => post("receipts", { store_name: "Store", purchased_at, currency })
+	const receipt_id = await purchase("eur", "2026-03-01T10:00:00Z")
+	const line = await post("receipt-items", { receipt_id, product_id, quantity: 1.5, unit: "kg", unit_price: 2.4 })
+	await post("receipt-items", { receipt_id, product_id: soap, quantity: 5, unit: "pcs", unit_price: 0.1, line_total: 1.15 })
+	const usd = await purchase("USD", "2026-03-02T10:00:00Z")
+	await post("receipt-items", { receipt_id: usd, product_id, quantity: 0.75, unit: "kg", line_total: 10 })
+	await post("receipt-items", { receipt_id: usd, product_id, quantity: 2, unit: "pcs" })
+	const gbp = await purchase("GBP", "2026-02-10T10:00:00Z")
+	await post("receipt-items", { receipt_id: gbp, product_id, quantity: 2, unit: "kg", line_total: 8 })
+	const container_id = await post("inventory-containers", { name: "Kitchen" })
+	const child = await post("inventory-containers", { name: "Shelf", parent_container_id: container_id })
+	expect((await request("inventory-containers/" + container_id, "PATCH", { parent_container_id: child })).status).toBe(400)
+	const item = { name: "Loaf", product_id, quantity: 1.5, unit: "kg", receipt_item_id: line, container_id }
+	await post("inventory-items", item)
+	await post("inventory-items", { ...item, quantity: 0.125, consumed_at: "2026-03-02T10:00:00Z" })
+	expect((await request("inventory-items", "POST", { ...item, receipt_item_id: 9999 })).status).toBe(400)
+	const summary = await request("spending?range=all&to=2026-03-02T12:00:00Z")
+	expect(summary.data.item_count).toBe(5)
+	expect(summary.data.missing_total_count).toBe(1)
+	expect(summary.data.currency_totals).toEqual([{ currency: "EUR", total: 13.52 }, { currency: "GBP", total: 8 }])
+	expect(summary.data.categories[0]).toMatchObject({ category: "Food", currency: "EUR", total: 12.37, item_count: 3 })
+	expect(summary.data.categories[0].items.map((item: any) => item.amount)).toEqual([8.77, null, 3.6])
+	expect(summary.data.current_month_totals).toEqual([{ currency: "EUR", total: 13.52 }])
+	expect(summary.data.daily_average_totals[0]).toEqual({ currency: "EUR", total: 6.76, day_count: 2 })
+	expect((await request("spending?range=all&days=1")).status).toBe(400)
+	expect((await request("spending?to=2026-03-02T12:00:00Z&days=1")).data.item_count).toBe(2)
+	const stats = (await request("product-stats")).data
+	expect(stats[0]).toMatchObject({ product_name: "Bread", bought_count: 4, used_count: 1, total_cost_sort: 20.37 })
+	expect(stats[0].bought_quantities).toEqual([{ unit: "kg", quantity: 4.25 }, { unit: "pcs", quantity: 2 }])
+	expect(stats[0].used_quantities).toEqual([{ unit: "kg", quantity: 0.125 }])
+	const cursor = (await request("receipts?view=page&limit=1")).data.next_cursor
+	expect(JSON.parse(Buffer.from(cursor, "base64url").toString()).id).toBe(usd)
+	expect((await request("receipts?view=page&limit=1&cursor=" + cursor)).data.receipts[0].id).toBe(receipt_id)
+	expect((await request("receipts?view=page&cursor=oops")).status).toBe(400)
+	expect((await request("receipts?view=totals")).data).toContainEqual({ group_id: null, currency: "GBP", unknown_count: 1, total_amount: null, receipt_count: 1 })
+	expect((await request("products/" + product_id, "DELETE")).status).toBe(409)
+	expect((await request("products/" + product_id)).data.ingredient.name).toBe("Rye")
+})
+
+test("recipe detail keeps ordered ingredients, product summaries, meal plans and shopping links consistent", async () => {
+	const path = await setup()
+	const add = async (path: string, value: object) => {
+		const response = await request(path, "POST", value)
+		expect(response.status).toBe(201)
+		return response.data.id
+	}
+	const ingredient_id = await add("ingredients", { name: "Tomato", default_unit: "pcs" })
+	const other = await add("ingredients", { name: "Onion" })
+	const product_id = await add("products", { is_perishable: false, ingredient_id, name: "Cherry tomatoes", category: "Produce", default_unit: "g" })
+	const link = await add("product-links", { product_id, label: "Store", url: "https://example.test/tomatoes" })
+	expect((await request("product-links/" + link, "PATCH", { url: "javascript:alert(1)" })).status).toBe(400)
+	const recipe_id = await add("recipes", { name: "Salad", servings: 2, instructions: "Toss", is_active: true })
+	const salt = await add("recipe-ingredients", { recipe_id, name: "Salt", quantity: 0.5, unit: "tsp", is_optional: true })
+	const tomato = await add("recipe-ingredients", { recipe_id, ingredient_id, product_id, name: "Tomato", quantity: 200, unit: "g", is_optional: false })
+	expect((await request("recipe-ingredients/" + tomato, "PATCH", { ingredient_id: other })).status).toBe(400)
+	const meal = { recipe_id, planned_date: "2026-03-02", meal_type: "dinner", servings: 2, status: "planned" }
+	expect((await request("meal-plan-items", "POST", { ...meal, planned_date: "2026-02-29" })).status).toBe(400)
+	const id = await add("meal-plan-items", meal)
+	const item = await add("shopping-list-items", { name: "Tomato", quantity: 1, unit: "pack", done: false, ingredient_id, product_id, source_recipe_id: recipe_id })
+	expect((await request("recipes/" + recipe_id, "DELETE")).status).toBe(409)
+	await stop()
+	await start(path)
+	const recipe = (await request("recipes/" + recipe_id)).data
+	expect(recipe.recipe_images).toEqual([])
+	expect(recipe.ingredients).toHaveLength(2)
+	expect(recipe.ingredients[0]).toMatchObject({ id: salt, quantity: 0.5, ingredient: null, product: null, is_optional: true })
+	expect(recipe.ingredients[1]).toMatchObject({
+		id: tomato, ingredient: { name: "Tomato", default_unit: "pcs" },
+		product: { name: "Cherry tomatoes", default_unit: "g", ingredient_id, picture_file: null },
+	})
+	expect((await request("meal-plan-items?recipe_id=" + recipe_id)).data[0]).toMatchObject({ id, ...meal })
+	expect((await request("shopping-list-items/" + item)).data.product).toEqual(recipe.ingredients[1].product)
+	expect((await request("recipe-ingredients/" + salt, "DELETE")).status).toBe(204)
+	expect((await request("recipe-ingredients/" + tomato, "DELETE")).status).toBe(204)
+	expect((await request("meal-plan-items/" + id, "DELETE")).status).toBe(204)
+	expect((await request("shopping-list-items/" + item, "PATCH", { source_recipe_id: null })).status).toBe(200)
+	expect((await request("recipes/" + recipe_id, "DELETE")).status).toBe(204)
+})
+
+test("FlexDB images support replacement, rollback, scoped gallery links and restart", async () => {
+	const path = await setup()
+	const image = readFileSync("src/web/favicon.png")
+	const large = Buffer.concat([image, Buffer.alloc(512 * 1024, 97)])
+	const upload = async (target: string, ...files: File[]) => {
+		const body = new FormData()
+		for (const file of files) body.append("file", file)
+		return fetch(base + "/api/" + target, { method: "POST", headers: { Cookie: owner }, body })
+	}
+	const file = new File([image], "kuva.png", { type: "image/png" })
+	const replacement = new File([large], "large.png", { type: "image/png" })
+	const invalid = new File(["rejected"], "script.svg", { type: "image/svg+xml" })
+	const bytes = async (url: string) => {
+		const response = await fetch(base + "/api/" + url, { headers: { Cookie: owner } })
+		expect(response.status).toBe(200)
+		expect(response.headers.get("content-type")).toBe("image/png")
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff")
+		return Buffer.from(await response.arrayBuffer())
+	}
+	await request("products", "POST", { is_perishable: false, name: "Bread", category: "Food" })
+	const picture = "products/1/picture"
+	expect((await upload(picture, file)).status).toBe(200)
+	expect((await request(picture, "GET", undefined, "")).status).toBe(401)
+	expect((await upload(picture, invalid)).status).toBe(400)
+	expect((await bytes(picture)).equals(image)).toBe(true)
+	expect((await upload(picture, replacement)).status).toBe(200)
+	expect((await request("products/1")).data.picture_file).not.toHaveProperty("path")
+	for (const name of ["Breakfast", "Dinner"]) await request("recipes", "POST", { name, is_active: true })
+	const gallery = "recipes/1/pictures"
+	expect((await upload(gallery, file, invalid)).status).toBe(400)
+	expect((await request(gallery)).data).toEqual([])
+	expect((await upload(gallery, file, replacement)).status).toBe(201)
+	expect((await request(gallery)).data).toHaveLength(2)
+	expect((await request("recipes/2/pictures/1", "DELETE")).status).toBe(404)
+	await stop()
+	await start(path)
+	expect((await bytes(picture)).equals(large)).toBe(true)
+	expect((await bytes(gallery + "/1")).equals(image)).toBe(true)
+	expect((await bytes(gallery + "/2")).equals(large)).toBe(true)
+	expect((await request(picture, "DELETE")).status).toBe(204)
+	expect((await request(picture)).status).toBe(404)
+	expect((await request(gallery + "/2", "DELETE")).status).toBe(204)
+	expect((await request("recipes/1")).data.recipe_images).toHaveLength(1)
+	expect((await request("recipes/1", "DELETE")).status).toBe(204)
+	expect((await request(gallery + "/1")).status).toBe(404)
+})
+
+test("saved history extends the device window only for opened, still-accessible rows", async () => {
+	await setup()
+	const other = await member()
+	await request("projects", "POST", { name: "Study" })
+	const epoch = Date.parse("2025-01-01T10:00:00Z")
+	const entry = (i: number) => ({
+		project_id: 1,
+		started_at: new Date(epoch + i * 120000).toISOString(),
+		ended_at: new Date(epoch + i * 120000 + 60000).toISOString(),
+	})
+	for (let i = 0; i < 502; i++) {
+		const result = await request("time-entries", "POST", { ...entry(i), user_id: 1 })
+		if (result.status !== 201) throw new Error(JSON.stringify(result))
+	}
+	await request("time-entries", "POST", entry(503), other)
+	await request("shopping-lists/1/members", "POST", { username: "other", role: "viewer" })
+	for (let i = 0; i < 251; i++) {
+		const result = await request("shopping-list-items", "POST", { name: "Archived " + i, quantity: 1, unit: "pcs", done: false, removed: true })
+		if (result.status !== 201) throw new Error(JSON.stringify(result))
+	}
+	const regular = (await request("offline/snapshot")).data
+	expect(regular.entries).toHaveLength(500)
+	expect(regular.items).toHaveLength(250)
+	expect(regular.incomplete_before).toBe(entry(1).ended_at)
+	const query = "offline/snapshot?entries=1,1,3,503,600&items=1,1,2"
+	const opened = (await request(query)).data
+	expect(opened.kept_entries).toEqual([1])
+	expect(opened.kept_items).toEqual([1])
+	expect(opened.entries).toHaveLength(501)
+	expect(opened.items).toHaveLength(251)
+	expect(opened.entries.at(-1)).toMatchObject({ id: 1, ...entry(0) })
+	const shared = (await request(query, "GET", undefined, other)).data
+	expect(shared.kept_items).toEqual([1])
+	expect(shared.entries).toHaveLength(1)
+	expect(shared.entries[0].id).toBe(503)
+	await request("shopping-lists/1/members/2", "DELETE")
+	expect((await request(query, "GET", undefined, other)).data.items).toEqual([])
+	await request("time-entries/1", "DELETE")
+	expect((await request(query)).data.kept_entries).toEqual([])
+	for (const params of ["entries=1,-2", "items=0", "entries=abc", "entries=" + Array(101).fill(1).join(",")]) {
+		expect((await request("offline/snapshot?" + params)).status).toBe(400)
+	}
+})
+
+test("offline batches resolve local IDs, reject stale timers and replay safely", async () => {
+	const path = await setup()
+	const client_id = crypto.randomUUID()
+	const sync_session = (await request("offline/sync")).data.sync_session
+	const batch = (operations: object[], extra = {}) => request("offline/sync", "POST", { user_id: 1, sync_session, client_id, operations, ...extra })
+	const list = { id: crypto.randomUUID(), path: "/api/shopping-lists", method: "POST", local_id: -1, body: { name: "Picnic" } }
+	const item = { id: crypto.randomUUID(), path: "/api/shopping-list-items", method: "POST", local_id: -2, body: { name: "Apples", shopping_list_id: -1 } }
+	const remove = { id: crypto.randomUUID(), path: "/api/shopping-list-items/-2", method: "DELETE", body: {} }
+	const failed = { id: crypto.randomUUID(), path: "/api/users", method: "POST", body: { name: "blocked" } }
+	const queued = [list, failed, item, remove]
+	const first = await batch(queued)
+	expect(first.status).toBe(200)
+	expect(first.data.results.map((r: any) => r.status)).toEqual([200, 400, 200, 200])
+	expect(first.data.results[2].result.shopping_list_id).toBe(2)
+	expect(first.data.results[3].result.removed_at).toBeTruthy()
+	expect((await batch(queued)).data).toEqual(first.data)
+	expect((await request("shopping-list-items?removed=true")).data).toHaveLength(1)
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+	expect((await batch([list], { client_id: crypto.randomUUID() })).data.results[0].status).toBe(409)
+	expect((await batch([{ ...list, body: { name: "Other" } }])).data.results[0].status).toBe(409)
+	expect((await batch([item], { user_id: 2 })).status).toBe(401)
+	const project = (await request("projects", "POST", { name: "New" })).data
+	const startTimer = { id: crypto.randomUUID(), path: "/api/time-entries/start", method: "POST", local_id: -3, body: { project_id: project.id, started_at: "2026-03-20T09:00:00Z" } }
+	const stopTimer = { id: crypto.randomUUID(), path: "/api/time-entries/-3/stop", method: "POST", base_operation_id: startTimer.id, body: { ended_at: "2026-03-20T09:45:00Z" } }
+	const timer = (await batch([startTimer])).data.results[0].result
+	expect(timer.ended_at).toBeNull()
+	expect((await batch([{ ...startTimer, id: crypto.randomUUID(), local_id: -4 }])).data.results[0].status).toBe(409)
+	expect((await batch([{ ...stopTimer, base_operation_id: null, expected_updated_at: "2001-01-01T10:00:00Z" }])).data.results[0].status).toBe(409)
+	expect((await batch([stopTimer])).data.results[0].status).toBe(200)
+	expect((await request("time-entries/1")).data.ended_at).toBe("2026-03-20T09:45:00.000Z")
+	await stop()
+	await start(path)
+	expect((await batch([list])).data.results[0].status).toBe(409)
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+})
+
+test("location points enforce creator permissions, track sequences and detach on deletion", async () => {
+	await setup()
+	const other = await member()
+	const input = { name: "Walk", activity_type: "walking" }
+	expect((await request("tracks", "POST", input)).status).toBe(201)
+	const point = { track_id: 1, sequence: 2, latitude: 61.41111, longitude: 23.45, altitude: -1.2 }
+	expect((await request("locations", "POST", point, other)).status).toBe(403)
+	expect((await request("locations", "POST", { ...point, latitude: -91 })).status).toBe(400)
+	expect((await request("location-points", "POST", point)).status).toBe(201)
+	expect((await request("location-points", "POST", point)).status).toBe(409)
+	expect((await request("location-points", "POST", { ...point, sequence: 0, latitude: 1e-7 })).status).toBe(201)
+	const track = (await request("tracks/1")).data
+	expect(track._count.points).toBe(2)
+	expect(track.points.map((p: any) => p.sequence)).toEqual([0, 2])
+	expect((await request("locations?kind=places")).data).toEqual([])
+	expect((await request("locations?kind=places&track_id=1")).status).toBe(400)
+	expect((await request("location-points/1", "PATCH", { notes: "test" }, other)).status).toBe(403)
+	expect((await request("tracks/1", "DELETE", undefined, other)).status).toBe(403)
+	expect((await request("tracks/1", "DELETE")).status).toBe(204)
+	expect((await request("locations?kind=places")).data).toHaveLength(2)
+})
+
+function authenticator(algorithm = -7, site = base) {
+	const { publicKey, privateKey } = algorithm === -8 ? generateKeyPairSync("ed25519") : algorithm === -257
+		? generateKeyPairSync("rsa", { modulusLength: 2048 })
+		: generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+	const raw = publicKey.export({ format: "jwk" })
+	const cose = isoCBOR.encode(new Map<number, number | Uint8Array>(algorithm === -8 ? [
+		[1, 1], [3, -8], [-1, 6], [-2, Buffer.from(raw.x!, "base64url")],
+	] : algorithm === -257 ? [
+		[1, 3], [3, -257], [-1, Buffer.from(raw.n!, "base64url")], [-2, Buffer.from(raw.e!, "base64url")],
+	] : [
+		[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(raw.x!, "base64url")], [-3, Buffer.from(raw.y!, "base64url")],
+	]))
+	const credential = randomBytes(32)
+	const id = credential.toString("base64url")
+	const hash = (value: string | Buffer) => createHash("sha256").update(value).digest()
+	const client = (type: string, challenge: string, origin: string) => Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }))
+	const rpID = hash(new URL(site).hostname)
+	const create = (challenge: string, origin = site) => {
+		const attested = Buffer.concat([rpID, Buffer.from([0x45]), Buffer.alloc(20), Buffer.from([0, credential.length]), credential, cose])
+		const attestationObject = Buffer.from(isoCBOR.encode(new Map<string, string | Uint8Array | Map<string, never>>([["fmt", "none"], ["attStmt", new Map<string, never>()], ["authData", attested]]))).toString("base64url")
+		return { response: { id, rawId: id, type: "public-key", response: { clientDataJSON: client("webauthn.create", challenge, origin).toString("base64url"), attestationObject, transports: ["internal"] } } }
+	}
+	const assertion = async (counter: number, valid = true) => {
+		const { options, challenge_id } = (await request("auth/passkey/options", "POST", {}, "")).data
+		const data = client("webauthn.get", options.challenge, site)
+		const auth = Buffer.concat([rpID, Buffer.from([5, 0, 0, 0, counter])])
+		const signature = sign(algorithm === -8 ? null : "sha256", Buffer.concat([auth, hash(data)]), privateKey)
+		if (!valid) signature[0] = signature[0]! ^ 255
+		return { challenge_id, response: { id, rawId: id, type: "public-key", response: { clientDataJSON: data.toString("base64url"), authenticatorData: auth.toString("base64url"), signature: signature.toString("base64url") } } }
+	}
+	return { create, assertion, id, key: Buffer.from(cose).toString("base64url") }
+}
+
+test("passkey enrollment, signed login, challenge use, counters and session revocation", async () => {
+	await setup()
+	const key = authenticator()
+	const options = async () => (await request("auth/passkeys/options", "POST", {})).data
+	const first = await options()
+	expect(first.rp.id).toBe(new URL(base).hostname)
+	expect((await request("auth/passkeys", "POST", key.create(first.challenge, "https://other.invalid"))).status).toBe(400)
+	expect((await request("auth/passkeys", "POST", key.create(first.challenge))).status).toBe(400)
+	const registration = await request("auth/passkeys", "POST", key.create((await options()).challenge))
+	expect(registration.status).toBe(201)
+	expect(registration.data.transports).toEqual(["internal"])
+	expect((await request("auth/passkeys")).data[0]).not.toHaveProperty("public_key")
+	const login = (data: object) => request("auth/passkey/verify", "POST", data, "")
+	const proof = await key.assertion(1)
+	const session = await login(proof)
+	expect(session.status).toBe(200)
+	expect((await login(proof)).status).toBe(400)
+	expect((await login(await key.assertion(1))).status).toBe(401)
+	expect((await login(await key.assertion(2, false))).status).toBe(401)
+	expect((await login(await key.assertion(2))).status).toBe(200)
+	expect((await request("auth/session", "GET", undefined, session.cookie)).status).toBe(200)
+	expect((await request("auth/passkeys/1", "DELETE")).status).toBe(204)
+	expect((await request("auth/session", "GET", undefined, session.cookie)).status).toBe(401)
+	expect((await login(await key.assertion(3))).status).toBe(401)
+})
+
+test("single-use passkey invites, replacement and prevention of accidental lockout", async () => {
+	await setup()
+	await request("users", "POST", { name: "Guest", username: "guest" })
+	const invite = async () => {
+		const result = await request("users/2/invite", "POST", {})
+		expect(result.status).toBe(201)
+		return "auth/invites/" + new URL(result.data.url).pathname.split("/").at(-1)
+	}
+	const old = await invite()
+	const path = await invite()
+	expect((await request(old)).status).toBe(404)
+	expect((await request(path, "GET", undefined, "")).data.user.name).toBe("Guest")
+	const options = await request(path + "/options", "POST", {}, "")
+	const key = authenticator()
+	const signup = await request(path + "/verify", "POST", key.create(options.data.challenge), "")
+	expect(signup.status).toBe(200)
+	expect(signup.data.user.id).toBe(2)
+	expect((await request(path)).status).toBe(404)
+	expect((await request("users/1/invite", "POST", {}, signup.cookie)).status).toBe(403)
+	expect((await request("auth/passkeys/1", "DELETE", undefined, signup.cookie)).status).toBe(409)
+	expect((await request("users/2/passkeys/1", "DELETE")).status).toBe(204)
+	expect((await request("auth/session", "GET", undefined, signup.cookie)).status).toBe(401)
+})
+
+const callback = "http://127.0.0.1:8080/return?keep=1"
+const state = "test &tok=é+#%"
+
+async function oauthPost(route: string, values: Record<string, string>, cookie = "", scopes: string[] = []) {
+	const body = new URLSearchParams(values)
+	for (const scope of scopes) body.append("scope", scope)
+	return fetch(base + "/oauth/" + route, {
+		method: "POST", redirect: "manual", body, headers: { Cookie: cookie, Origin: base },
+	})
+}
+
+async function register(redirect_uri = callback, forward = "") {
+	return fetch(base + "/oauth/register", {
+		method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": forward },
+		body: JSON.stringify({ client_name: "Test connector", redirect_uris: [redirect_uri] }),
+	})
+}
+
+test("OAuth registration rate limits use only the trusted end of a configured proxy chain", async () => {
+	const path = await setup()
+	const registration = async (forward: string) => {
+		const response = await register(callback, forward)
+		await response.body?.cancel()
+		return response.status
+	}
+	for (let n = 1; n <= 20; n++) expect(await registration("198.51.100." + n)).toBe(201)
+	expect(await registration("203.0.113.1")).toBe(429)
+	await stop()
+	await start(path, { TRUSTED_PROXY_IPS: "127.0.0.1, 2001:db8::1" })
+	for (let n = 0; n < 20; n++) expect(await registration("198.51.100.1, 2001:db8::1")).toBe(201)
+	expect(await registration("203.0.113.1, 198.51.100.1, 2001:db8:0::1")).toBe(429)
+	expect(await registration("198.51.100.2")).toBe(201)
+	for (let n = 0; n < 20; n++) expect(await registration("malformed")).toBe(201)
+	expect(await registration("198.51.100.2, invalid")).toBe(429)
+	expect(await registration("198.51.100.2")).toBe(201)
+	await stop()
+	expect(Bun.spawnSync(["dist/pupler-flex", "5996", join(root, "bad.flexdb")], {
+		env: { TRUSTED_PROXY_IPS: "127.0.0.1,example.invalid" },
+	}).exitCode).toBe(1)
+	expect(existsSync(join(root, "bad.flexdb"))).toBe(false)
+})
+
+async function connection(scope?: string, cookie = owner) {
+	const res = await register()
+	expect(res.status).toBe(201)
+	const { client_id } = await res.json()
+	const code_verifier = randomBytes(32).toString("base64url")
+	const resource = base + "/mcp"
+	const params = new URLSearchParams({
+		client_id, resource, redirect_uri: callback, response_type: "code", state,
+		code_challenge: createHash("sha256").update(code_verifier).digest("base64url"), code_challenge_method: "S256",
+	})
+	if (scope) params.set("scope", scope)
+	const begin = await fetch(base + "/oauth/authorize?" + params, { redirect: "manual" })
+	expect(begin.status).toBe(303)
+	const location = base + begin.headers.get("location")
+	const prompt = await fetch(location, { headers: { Cookie: cookie, Accept: "application/json" }, redirect: "manual" })
+	expect(prompt.status).toBe(200)
+	const consent = await prompt.json()
+	expect(consent).toMatchObject({ redirect_uri: callback, client_name: "Test connector" })
+	const approval = { request: consent.request, csrf: consent.csrf, decision: "allow" }
+	const redeem = { client_id, code_verifier, resource, redirect_uri: callback, grant_type: "authorization_code" }
+	return { approval, redeem, params, location, scopes: consent.scope.split(" ") as string[] }
+}
+
+async function connect(scope?: string, cookie = owner) {
+	const { approval, redeem, scopes } = await connection(scope, cookie)
+	const response = await oauthPost("authorize", approval, cookie, scopes)
+	expect(response.status).toBe(303)
+	const url = new URL(response.headers.get("location")!)
+	expect(url.searchParams.get("state")).toBe(state)
+	expect(url.searchParams.get("iss")).toBe(base)
+	const result = await oauthPost("token", { ...redeem, code: url.searchParams.get("code")! })
+	expect(result.status).toBe(200)
+	return { ...await result.json(), client_id: redeem.client_id }
+}
+
+test("OAuth discovery, registered callbacks, explicit session-bound consent, PKCE and single-use codes", async () => {
+	await setup()
+	const other = await member()
+	const metadata = await (await fetch(base + "/.well-known/oauth-authorization-server")).json()
+	expect(metadata).toMatchObject({ issuer: base, code_challenge_methods_supported: ["S256"], registration_endpoint: base + "/oauth/register" })
+	expect((await (await fetch(base + "/.well-known/oauth-protected-resource/mcp")).json()).resource).toBe(base + "/mcp")
+	for (const uri of ["http://remote.invalid/path", "http://localhost@evil.invalid/path", "https://evil.invalid/foo#fragment", "https://example.org/cb?code=bad"]) {
+		expect((await register(uri)).status).toBe(400)
+	}
+	const { params, approval, location, redeem } = await connection("products:read receipts:read receipts:write")
+	expect((await fetch(location, { redirect: "manual" })).headers.get("location")).toBe("/login?connect=" + approval.request)
+	for (const [k, v] of [["code_challenge_method", "plain"], ["resource", base + "/api"], ["redirect_uri", "https://unknown.invalid"], ["scope", "admin"]]) {
+		const invalid = new URLSearchParams(params)
+		invalid.set(k!, v!)
+		expect((await fetch(base + "/oauth/authorize?" + invalid, { redirect: "manual" })).status).toBe(400)
+	}
+	const scopes = ["products:read", "receipts:read"]
+	expect((await oauthPost("authorize", approval, other, scopes)).status).toBe(400)
+	expect((await oauthPost("authorize", { ...approval, csrf: "bad" }, owner, scopes)).status).toBe(400)
+	expect((await oauthPost("authorize", approval, owner, ["inventory:write"])).status).toBe(400)
+	expect((await request("auth/connections")).data).toEqual([])
+	const response = await oauthPost("authorize", approval, owner, scopes)
+	expect(response.status).toBe(303)
+	const url = new URL(response.headers.get("location")!)
+	expect(url.searchParams.get("state")).toBe(state)
+	expect(url.searchParams.get("keep")).toBe("1")
+	expect((await oauthPost("authorize", approval, owner, scopes)).status).toBe(400)
+	const exchange = { ...redeem, code: url.searchParams.get("code")! }
+	expect((await oauthPost("token", { ...exchange, code_verifier: "v".repeat(43) })).status).toBe(400)
+	const issued = await (await oauthPost("token", exchange)).json()
+	expect(issued).toMatchObject({ expires_in: 900, token_type: "Bearer", scope: scopes.join(" ") })
+	expect((await oauthPost("token", exchange)).status).toBe(400)
+	expect((await request("products", "GET", undefined, owner, { Authorization: "Bearer " + issued.access_token })).status).toBe(401)
+	const grants = (await request("auth/connections")).data
+	expect(grants).toHaveLength(1)
+	expect(grants[0]).toMatchObject({ client: { name: "Test connector" }, scope: scopes.join(" ") })
+	const path = "auth/connections/" + grants[0].id
+	expect((await request(path, "DELETE", undefined, other)).status).toBe(404)
+	expect((await request(path, "PATCH", { scope: "receipts:read" })).status).toBe(200)
+	const refresh = { grant_type: "refresh_token", client_id: redeem.client_id, refresh_token: issued.refresh_token }
+	const rotated = await (await oauthPost("token", refresh)).json()
+	expect(rotated.scope).toBe("receipts:read")
+	expect(rotated.refresh_token).not.toBe(issued.refresh_token)
+	expect((await oauthPost("token", refresh)).status).toBe(400)
+	expect((await oauthPost("token", { ...refresh, refresh_token: rotated.refresh_token })).status).toBe(400)
+	expect((await request("auth/connections")).data).toEqual([])
+})
+
+test("OAuth cancellation consumes approval and revocation survives a restart", async () => {
+	const path = await setup()
+	const { approval, scopes } = await connection()
+	const denied = await oauthPost("authorize", { ...approval, decision: "deny" }, owner)
+	expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied")
+	expect((await oauthPost("authorize", approval, owner, scopes)).status).toBe(400)
+	expect((await request("auth/connections")).data).toEqual([])
+	const { client_id, access_token } = await connect()
+	expect((await oauthPost("revoke", { client_id, token: access_token })).status).toBe(200)
+	await stop()
+	await start(path)
+	expect((await request("auth/connections")).data).toEqual([])
+})
+
+async function rpc(token: string, method: string, params = {}) {
+	const response = await fetch(base + "/mcp", {
+		method: "POST",
+		headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 8, method, params }),
+	})
+	const body = await response.json() as any
+	return { response, body, result: body.result }
+}
+
+async function tool(token: string, name: string, args = {}) {
+	const { response, result, body } = await rpc(token, "tools/call", { name, arguments: args })
+	if (!response.ok || !result || result.isError) throw new Error(name + " failed with " + JSON.stringify(body))
+	return result.structuredContent ?? result.content[0]
+}
+
+async function rejected(token: string, name: string, args = {}) {
+	const { response, result } = await rpc(token, "tools/call", { name, arguments: args })
+	expect(response.status).toBe(200)
+	expect(result.isError).toBe(true)
+	return result.content[0].text
+}
+
+test("MCP SDK initialization, full tool catalog, authentication and live scope changes", async () => {
+	await setup()
+	const unauthenticated = await fetch(base + "/mcp", { headers: { Cookie: owner } })
+	expect(unauthenticated.status).toBe(401)
+	expect(unauthenticated.headers.get("www-authenticate")).toContain("oauth-protected-resource/mcp")
+	const apiKey = (await request("auth/api-keys", "POST", { name: "test" })).data.key
+	expect((await rpc(apiKey, "ping")).response.status).toBe(401)
+	const { access_token, refresh_token } = await connect("receipts:read")
+	expect((await rpc(refresh_token, "ping")).response.status).toBe(401)
+	const sdk = new Client({ name: "test", version: "1" })
+	try {
+		await sdk.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: { Authorization: "Bearer " + access_token } } }))
+		const tools = (await sdk.listTools()).tools
+		expect(tools).toHaveLength(43)
+		expect(tools.find(t => t.name === "delete_receipt")?.annotations?.destructiveHint).toBe(true)
+		const account = await sdk.callTool({ name: "get_account", arguments: {} })
+		expect(account.structuredContent).toMatchObject({ user: { username: credentials.username }, scopes: ["receipts:read"] })
+	} finally { await sdk.close() }
+	const denied = await rpc(access_token, "tools/call", { name: "list_inventory_items", arguments: {} })
+	expect(denied.response.status).toBe(403)
+	expect(denied.body.scope).toBe("inventory:read")
+	const grant = (await request("auth/connections")).data[0]
+	expect(grant.last_used_at).toBeTruthy()
+	await request("auth/connections/" + grant.id, "PATCH", { scope: "inventory:read" })
+	expect((await tool(access_token, "list_inventory_items")).items).toEqual([])
+	expect((await rpc(access_token, "tools/call", { name: "list_receipts" })).response.status).toBe(403)
+	await rejected(access_token, "list_inventory_items", { limit: 101 })
+	await request("auth/connections/" + grant.id, "DELETE")
+	expect((await rpc(access_token, "ping")).response.status).toBe(401)
+})
+
+test("MCP list roles, per-member hiding, paging, soft removal and sharing lifecycle", async () => {
+	await setup()
+	const second = await member()
+	const permissions = "shopping_lists:read shopping_lists:write"
+	const { access_token: a } = await connect(permissions)
+	const { access_token: b } = await connect(permissions, second)
+	const list_id = (await tool(a, "create_shopping_list", { name: "Private" })).id
+	expect((await tool(b, "list_shopping_lists")).shopping_lists).toEqual([])
+	await rejected(b, "get_shopping_list", { list_id })
+	const item_id = (await tool(a, "create_shopping_list_item", { list_id, name: "Apple" })).id
+	await tool(a, "share_shopping_list", { list_id, username: "other", role: "viewer" })
+	expect((await tool(b, "get_shopping_list", { list_id })).role).toBe("viewer")
+	expect((await tool(b, "list_shopping_list_members", { list_id })).members).toHaveLength(2)
+	await rejected(b, "rename_shopping_list", { list_id, name: "Forbidden" })
+	await rejected(b, "update_shopping_list_item", { item_id, changes: { done: true } })
+	expect((await tool(b, "set_shopping_list_visibility", { list_id, hidden: true })).hidden).toBe(true)
+	expect((await tool(a, "get_shopping_list", { list_id })).hidden).toBe(false)
+	await tool(a, "set_shopping_list_member_role", { list_id, user_id: 2, role: "editor" })
+	expect((await tool(b, "rename_shopping_list", { list_id, name: "Shared" })).name).toBe("Shared")
+	expect((await tool(b, "update_shopping_list_item", { item_id, changes: { done: true } })).done).toBe(true)
+	expect((await tool(b, "remove_shopping_list_item", { item_id })).done).toBe(false)
+	expect((await tool(a, "list_shopping_list_items", { list_id })).items).toEqual([])
+	expect((await tool(a, "list_shopping_list_items", { list_id, removed: "removed" })).items).toHaveLength(1)
+	await tool(a, "restore_shopping_list_item", { item_id })
+	expect((await tool(b, "get_shopping_list_item", { item_id })).removed_at).toBeNull()
+	const newer = await tool(b, "create_shopping_list_item", { list_id, name: "Pear" })
+	const page = await tool(a, "list_shopping_list_items", { list_id, limit: 1 })
+	expect(page.next_before_id).toBe(newer.id)
+	expect((await tool(a, "list_shopping_list_items", { list_id, before_id: page.next_before_id })).items[0].id).toBe(item_id)
+	await tool(a, "remove_shopping_list_member", { list_id, user_id: 2 })
+	await rejected(b, "get_shopping_list_item", { item_id })
+	expect((await tool(a, "delete_shopping_list", { list_id })).success).toBe(true)
+})
+
+test("MCP inventory, partial and full consumption, nested containers, cycle prevention and detachment", async () => {
+	await setup()
+	const { access_token: token } = await connect("inventory:read inventory:write")
+	const container_id = (await tool(token, "create_inventory_container", { name: "Kitchen" })).id
+	const child = await tool(token, "create_inventory_container", { name: "Box", parent_container_id: container_id })
+	await rejected(token, "update_inventory_container", { container_id, changes: { parent_container_id: child.id } })
+	const item_id = (await tool(token, "create_inventory_item", { name: "Apples", quantity: 3, container_id })).id
+	expect((await tool(token, "get_inventory_container", { container_id })).child_containers[0].id).toBe(child.id)
+	expect((await tool(token, "list_inventory_containers", { parent_container_id: null })).containers).toMatchObject([{ available_item_count: 1, child_container_count: 1 }])
+	expect((await tool(token, "update_inventory_item", { item_id, changes: { notes: "green" } })).notes).toBe("green")
+	await rejected(token, "consume_inventory_item", { item_id, quantity: -1 })
+	expect((await tool(token, "consume_inventory_item", { item_id, quantity: 1.25 })).quantity).toBe(1.75)
+	expect((await tool(token, "consume_inventory_item", { item_id })).consumed_at).toBeTruthy()
+	await rejected(token, "consume_inventory_item", { item_id })
+	expect((await tool(token, "list_inventory_items")).items).toEqual([])
+	expect((await tool(token, "list_inventory_items", { status: "consumed" })).items[0].id).toBe(item_id)
+	await tool(token, "delete_inventory_container", { container_id })
+	expect((await tool(token, "get_inventory_item", { item_id })).container_id).toBeNull()
+	expect((await tool(token, "get_inventory_container", { container_id: child.id })).parent_container_id).toBeNull()
+	expect((await tool(token, "delete_inventory_item", { item_id })).success).toBe(true)
+})
+
+const receiptInput = () => ({
+	store_name: "Market", purchased_at: "2026-09-26T12:30:00+03:00", currency: "EUR", total_amount: 5.2,
+	idempotency_key: crypto.randomUUID(),
+	lines: [{ new_product: { name: "Milk", category: "Dairy", is_perishable: true, barcode: "123" }, quantity: 2, unit: "L", unit_price: 2.5 }],
+})
+
+async function prepareImage(token: string) {
+	return tool(token, "prepare_receipt_image_upload", { filename: "original.png", content_type: "image/png" })
+}
+
+test("MCP receipt imports bind images to a grant, roll back and replay, and preserve inventory when deleted", async () => {
+	await setup()
+	const { access_token: token } = await connect()
+	const { access_token: limited } = await connect("receipts:write receipts:read")
+	const upload = await prepareImage(token)
+	const png = readFileSync("src/web/favicon.png")
+	const put = (url: string, body: Buffer<ArrayBuffer> | string) => fetch(url, { method: "PUT", body })
+	expect((await put(upload.upload_url, "invalid bytes")).status).toBe(400)
+	expect((await put(upload.upload_url, png)).status).toBe(200)
+	expect((await put(upload.upload_url, png)).status).toBe(401)
+	const image_id = upload.image_id
+	await rejected(limited, "get_uploaded_receipt_image", { image_id })
+	await rejected(limited, "create_receipt", receiptInput())
+	const input = { ...receiptInput(), image_id }
+	const bad = { ...input, lines: [...input.lines, { product_id: 999, quantity: 1, unit: "kg" }] }
+	await rejected(token, "create_receipt", bad)
+	expect((await request("products")).data).toEqual([])
+	expect((await request("receipts")).data).toEqual([])
+	expect(await tool(token, "get_uploaded_receipt_image", { image_id })).toMatchObject({ type: "image", data: png.toString("base64"), mimeType: "image/png" })
+	const receipt = await tool(token, "create_receipt", input)
+	expect(receipt.totals).toMatchObject({ calculated_total: 5, reported_total: 5.2, difference: 0.2 })
+	expect(receipt.receipt_items[0].product.name).toBe("Milk")
+	const receipt_id = receipt.id
+	expect(await tool(token, "create_receipt", Object.fromEntries(Object.entries(input).reverse()))).toEqual(receipt)
+	await rejected(token, "create_receipt", { ...input, currency: "USD" })
+	await rejected(token, "get_uploaded_receipt_image", { image_id })
+	const product_id = receipt.receipt_items[0].product.id
+	expect((await tool(token, "search_products", { query: "milk", barcode: "123" })).products).toHaveLength(1)
+	expect((await tool(token, "list_receipts", { store_name: "mark" })).receipts).toHaveLength(1)
+	expect((await tool(token, "list_receipt_groups")).groups).toEqual([])
+	expect((await tool(token, "get_receipt", { receipt_id })).receipt_items).toHaveLength(1)
+	expect((await tool(token, "get_receipt_image", { receipt_id })).data).toBe(png.toString("base64"))
+	const update = await tool(token, "update_receipt", { receipt_id, changes: { total_amount: 5 } })
+	expect(update.totals.warnings).toEqual([])
+	const extra = { receipt_id, idempotency_key: crypto.randomUUID(), lines: [{ product_id, quantity: 0.5, unit: "kg", line_total: -0.5 }] }
+	const full = await tool(limited, "add_receipt_lines", extra)
+	expect(full.totals.calculated_total).toBe(4.5)
+	expect(await tool(limited, "add_receipt_lines", extra)).toEqual(full)
+	const line_id = full.receipt_items[1].id
+	await tool(token, "update_receipt_line", { line_id, changes: { line_total: null } })
+	expect((await tool(token, "get_receipt", { receipt_id })).totals.calculated_total).toBeNull()
+	const item = await tool(token, "create_inventory_item", { name: "Milk", product_id, receipt_item_id: line_id })
+	await tool(token, "delete_receipt_line", { line_id })
+	expect((await tool(token, "get_inventory_item", { item_id: item.id })).receipt_item_id).toBeNull()
+	await tool(token, "update_inventory_item", { item_id: item.id, changes: { receipt_item_id: receipt.receipt_items[0].id } })
+	const next = await prepareImage(token)
+	expect((await put(next.upload_url, png)).status).toBe(200)
+	expect((await tool(token, "replace_receipt_image", { receipt_id, image_id: next.image_id })).image_attached).toBe(true)
+	expect((await tool(token, "remove_receipt_image", { receipt_id })).success).toBe(true)
+	expect((await tool(token, "delete_receipt", { receipt_id })).success).toBe(true)
+	expect((await tool(token, "get_inventory_item", { item_id: item.id })).receipt_item_id).toBeNull()
+	expect((await request("receipt-items")).data).toEqual([])
+})
+
+test("MCP image transport handles the full 10 MiB without exceeding the JSON buffer and revocation invalidates links", async () => {
+	await setup()
+	const { access_token, client_id } = await connect()
+	const upload = await prepareImage(access_token)
+	const bytes = Buffer.alloc(10485760, 42)
+	readFileSync("src/web/favicon.png").copy(bytes)
+	expect((await fetch(upload.upload_url, { method: "PUT", body: Buffer.alloc(10485761) })).status).toBe(413)
+	expect((await fetch(upload.upload_url, { method: "PUT", body: bytes })).status).toBe(200)
+	const image = await tool(access_token, "get_uploaded_receipt_image", { image_id: upload.image_id })
+	expect(Buffer.from(image.data, "base64").equals(bytes)).toBe(true)
+	const pending = await prepareImage(access_token)
+	await oauthPost("revoke", { client_id, token: access_token })
+	expect((await fetch(pending.upload_url, { method: "PUT", body: bytes.subarray(0, 40) })).status).toBe(401)
+}, 15000)
+
+test("device queue confirms dependencies, persists exact retries and isolates accounts", async () => {
+	await setup()
+	const other = await member()
+	const project = await request("projects", "POST", { name: "Pupler" })
+	const original = (await request("offline/snapshot")).data
+	expect(original.user).not.toHaveProperty("password_hash")
+	expect(original.lists).toHaveLength(1)
+	expect((await request("offline/snapshot", "GET", undefined, other)).data.lists).toHaveLength(0)
+	const state = newState(original)
+	const list = enqueue(state, "/api/shopping-lists", "POST", { name: "Weekend" })
+	const item = enqueue(state, "/api/shopping-list-items", "POST", { shopping_list_id: list.local_id, name: "Tea" })
+	enqueue(state, "/api/shopping-list-items/" + item.local_id, "PATCH", { done: true })
+	const timer = enqueue(state, "/api/time-entries/start", "POST", { project_id: project.data.id }, "2026-03-01T10:00:00Z")
+	enqueue(state, "/api/time-entries/" + timer.local_id + "/stop", "POST", {}, "2026-03-01T11:30:00Z")
+	expect(viewOf(state).entries[0].ended_at).toBe("2026-03-01T11:30:00Z")
+	expect(viewOf(state).items[0].done).toBe(true)
+	expect(original.items).toHaveLength(0)
+	const session = (await request("offline/sync")).data.sync_session
+	const payload = attempt(state, session)
+	expect((await request("offline/sync", "POST", { ...payload, account: "wrong" })).status).toBe(401)
+	expect((await request("offline/sync", "POST", payload, other)).status).toBe(401)
+	expect((await request("offline/sync", "POST", payload)).data.results[0].status).toBe(200)
+	expect(attempt(structuredClone(state), crypto.randomUUID())).toEqual(payload)
+	for (let i = 0; i < 5; i++) {
+		const next = attempt(state, session)
+		const answer = (await request("offline/sync", "POST", next)).data.results[0]
+		expect(answer.status).toBe(200)
+		acknowledge(state, answer)
+	}
+	expect(state.queue).toHaveLength(0)
+	const fresh = (await request("offline/snapshot")).data
+	expect(fresh.lists).toHaveLength(2)
+	expect(fresh.items[0]).toMatchObject({ name: "Tea", done: true, shopping_list_id: 2 })
+	expect(fresh.entries).toHaveLength(1)
+	expect(fresh.entries[0].ended_at).toBe("2026-03-01T11:30:00.000Z")
+	expect(viewOf(state).entries[0].id).toBe(fresh.entries[0].id)
+})
+
+test("offline conflict blocks its dependents while independent shopping changes can sync", () => {
+	const saved = newState({ lists: [], items: [], entries: [], user: { id: 1 } })
+	const start = enqueue(saved, "/api/time-entries/start", "POST", {})
+	expect(() => enqueue(saved, "/api/time-entries/" + start.local_id + "/stop", "POST", {})).toThrow()
+	enqueue(saved, "/api/time-entries/" + start.local_id, "PATCH", { description: "review" })
+	const list = enqueue(saved, "/api/shopping-lists", "POST", { name: "Local" })
+	attempt(saved, crypto.randomUUID())
+	acknowledge(saved, { id: start.id, status: 409, error: "Review" })
+	expect(nextChange(saved).id).toBe(list.id)
+	expect(fromFields(new URLSearchParams("action=x&token=secret&done=false&name=test&quantity=2.5&project_id="))).toEqual({ name: "test", quantity: 2.5, done: false, project_id: null })
+})
+
+const integration = { name: "Fixture", workspace_id: "fixture", api_key: "synthetic-clockify-secret" }
+
+test("Clockify integration credentials are protected, settings and schedules are admin-only, recurring times are normalized", async () => {
+	const path = await setup({ PUPLER_ENCRYPTION_KEY: randomBytes(32).toString("base64") })
+	const other = await member()
+	const route = "external-integrations/clockify"
+	expect((await request(route, "POST", integration, other)).status).toBe(403)
+	const response = await request(route, "POST", integration)
+	expect(response.status).toBe(200)
+	expect(response.data).toMatchObject({ provider: 1, status: 1, config: { workspace_id: "fixture" }, credentials_configured: true })
+	expect(JSON.stringify(response.data)).not.toContain(integration.api_key)
+	const integration_id = response.data.id
+	const details = "external-integrations/" + integration_id
+	expect((await request(details, "PATCH", { workspace_id: "fixture", api_base_url: "https://different.invalid" })).status).toBe(400)
+	expect((await request(details, "PATCH", { name: "Other", workspace_id: "fixture" })).data.name).toBe("Other")
+	expect((await request(details, "GET", undefined, other)).status).toBe(404)
+	expect((await request("external-integrations")).data[0]).not.toHaveProperty("credentials_encrypted_json")
+	expect((await request("external-integrations?credentials_encrypted_json=x")).status).toBe(400)
+	expect((await request(details, "PATCH", { status: 2 })).data.status).toBe(2)
+	expect((await request(details, "PATCH", { status: 1 })).data.status).toBe(1)
+	const config = { integration_id, name: "Daily", cadence: 3, timezone: "Europe/Helsinki", dry_run: true, client_ids: [" c1 "] }
+	expect((await request("import-schedules", "POST", config, other)).status).toBe(403)
+	for (const invalid of [{ timezone: "Not/AZone" }, { lookback_days: 0 }, { cadence: 0 }, { integration_id: 67 }, { user_ids: [1] }, { target_client_id: 77 }]) {
+		expect((await request("import-schedules", "POST", { ...config, ...invalid })).status).toBe(400)
+	}
+	const { data: schedule, status } = await request("import-schedules", "POST", config)
+	expect(status).toBe(201)
+	expect(JSON.parse(schedule.params_json)).toMatchObject({ lookback_days: 14, dry_run: true, client_ids: ["c1"] })
+	expect(Date.parse(schedule.next_run_at) - Date.now()).toBeGreaterThan(22 * 3600000)
+	const update = await request("import-schedules/" + schedule.id, "PATCH", { lookback_days: null, next_run_at: "2026-03-29T04:30:00+03:00", status: 2 })
+	expect(JSON.parse(update.data.params_json).lookback_days).toBeNull()
+	expect(update.data.next_run_at).toBe("2026-03-29T01:30:00.000Z")
+	expect(update.data.status).toBe(2)
+	await stop()
+	expect(readFileSync(path).includes(integration.api_key)).toBe(false)
+})
+
+test("Clockify workspace user lookup opens both Bun and native AES-GCM envelopes and fails closed on a wrong key", async () => {
+	const received: string[] = []
+	const fixture = Bun.serve({
+		hostname: "127.0.0.1", port: 0,
+		fetch(req) {
+			received.push(req.headers.get("X-Api-Key") ?? "")
+			return Response.json([{ id: "c2", email: "fixture@example.test" }, { id: "c1", name: "Alice" }])
+		},
+	})
+	try {
+		const path = temporary()
+		const source = join(root, "compat.sqlite")
+		migrateDatabase(source)
+		const sqlite = new Database(source)
+		const now = new Date().toISOString()
+		const key = randomBytes(32)
+		const iv = randomBytes(12)
+		const cipher = createCipheriv("aes-256-gcm", key, iv)
+		const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ api_key: "from-bun" })), cipher.final()])
+		const envelope = JSON.stringify({ version: 1, algorithm: "aes-256-gcm", iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") })
+		const config = { workspace_id: "fixture", api_base_url: fixture.url.href + "api", reports_base_url: fixture.url.href + "reports" }
+		sqlite.run("INSERT INTO external_integrations(name, provider, status, config_json, credentials_encrypted_json, created_at, updated_at) VALUES ('Bun',1,1,?,?,?,?)", [JSON.stringify(config), envelope, now, now])
+		sqlite.close()
+		expect(Bun.spawnSync(["dist/pupler-import", source, path]).exitCode).toBe(0)
+		await start(path, { PUPLER_ENCRYPTION_KEY: key.toString("base64") })
+		owner = (await request("auth/setup", "POST", credentials)).cookie
+		const users = await request("external-integrations/1/clockify-options")
+		expect(users.status).toBe(200)
+		expect(users.data.users.map((user: any) => user.id)).toEqual(["c1", "c2"])
+		expect((await request("external-integrations/clockify", "POST", { ...integration, ...config })).status).toBe(200)
+		expect((await request("external-integrations/2/clockify-options")).status).toBe(200)
+		expect(received).toEqual(["from-bun", integration.api_key])
+		await stop()
+		await start(path, { PUPLER_ENCRYPTION_KEY: randomBytes(32).toString("base64") })
+		expect((await request("external-integrations/2/clockify-options")).status).toBe(500)
+		expect(received).toHaveLength(2)
+	} finally { await fixture.stop(true) }
+})
+
+async function waitForJob(id: number) {
+	for (let i = 0; i < 250; i++) {
+		const { data: job } = await request("jobs/" + id)
+		if (job.status === 3 || job.status === 4) return job
+		await Bun.sleep(20)
+	}
+	throw new Error("Job did not complete")
+}
+
+test("Clockify jobs keep serving requests, paginate, filter, dry-run, publish progress, rerun and recover from failures", async () => {
+	const entry = {
+		id: "time-1", description: "Planning", timeInterval: { start: "2026-03-03T09:00:00+02:00", end: "2026-03-03T11:35:00+02:00" },
+		project: { id: "p1", name: "Launch", clientId: "c1", clientName: "Studio" }, user: { id: "u1", name: "Alex", email: "alex@example.test" },
+	}
+	const pages: number[] = []
+	let release: () => void = () => {}
+	const pause = new Promise<void>(resolve => { release = resolve })
+	let failure = false
+	const fixture = Bun.serve({
+		hostname: "127.0.0.1", port: 0,
+		async fetch(req) {
+			if (req.headers.get("X-Api-Key") !== integration.api_key) return new Response(null, { status: 401 })
+			if (req.method !== "POST") return Response.json([])
+			const body = await req.json() as any
+			const page = body.detailedFilter.page
+			pages.push(page)
+			await pause
+			if (failure) return new Response("sensitive provider output", { status: 500 })
+			if (page === 2) return Response.json({ timeentries: [{ ...entry, id: "time-2" }] })
+			return Response.json({ timeentries: [
+				entry,
+				{ ...entry, id: "still-running", timeInterval: { start: entry.timeInterval.start } },
+				{ ...entry, id: "invalid", timeInterval: { start: entry.timeInterval.end, end: entry.timeInterval.start } },
+				...Array.from({ length: 997 }, (_, i) => ({ id: "skip" + i, userId: "other", start: entry.timeInterval.start })),
+			] })
+		},
+	})
+	try {
+		await setup({ PUPLER_ENCRYPTION_KEY: randomBytes(32).toString("base64"), PUPLER_DISABLE_JOB_WORKER: "false" })
+		const { data } = await request("external-integrations/clockify", "POST", { ...integration, reports_base_url: fixture.url.href, api_base_url: fixture.url.href })
+		const { data: schedule } = await request("import-schedules", "POST", {
+			integration_id: data.id, name: "Manual", cadence: 1, user_ids: ["u1"], dry_run: true,
+		})
+		const path = "import-schedules/" + schedule.id
+		const run = () => request(path + "/run", "POST", {})
+		const event = await fetch(base + "/api/jobs/events", { headers: { Cookie: owner }, signal: AbortSignal.timeout(6000) })
+		const reader = event.body!.getReader()
+		const decode = new TextDecoder()
+		expect(decode.decode((await reader.read()).value)).toContain("event: ready")
+		const first = await run()
+		expect(first.status).toBe(202)
+		expect(first.data.status).toBe(1)
+		expect(decode.decode((await reader.read()).value)).toContain("event: job")
+		await reader.cancel()
+		for (let i = 0; i < 100 && !pages.length; i++) await Bun.sleep(10)
+		expect(pages).toEqual([1])
+		expect((await request("jobs/" + first.data.id)).data.status).toBe(2)
+		expect((await run()).status).toBe(409)
+		release()
+		const dry = await waitForJob(first.data.id)
+		expect(dry).toMatchObject({ status: 3, total_rows: 1001, processed_rows: 1001 })
+		expect(pages).toEqual([1, 2])
+		expect(JSON.parse(dry.result_json)).toMatchObject({
+			dry_run: true, created: { projects: 1, clients: 1, users: 1, time_entries: 2 },
+			skipped: { invalid_entries: 1, filtered_entries: 997, running_entries: 1 },
+		})
+		expect((await request("projects")).data).toEqual([])
+		expect((await request(path)).data.cursor_json).toBeNull()
+		await request(path, "PATCH", { dry_run: false })
+		const saved = await waitForJob((await run()).data.id)
+		expect(saved.status).toBe(3)
+		expect(JSON.parse(saved.result_json).created.time_entries).toBe(2)
+		expect((await request("clients")).data[0].name).toBe("Studio")
+		expect((await request("projects")).data[0].name).toBe("Launch")
+		expect((await request("users")).data).toHaveLength(2)
+		expect((await request("time-entries")).data).toHaveLength(2)
+		expect(JSON.parse((await request(path)).data.cursor_json).last_successful_to).toBeTruthy()
+		entry.description = "Revised"
+		entry.project.name = "Launch 2"
+		const rerun = await waitForJob((await run()).data.id)
+		expect(JSON.parse(rerun.result_json).updated).toMatchObject({ projects: 1, time_entries: 2 })
+		expect((await request("projects")).data).toHaveLength(1)
+		expect((await request("time-entries")).data[0].description).toBe("Revised")
+		const options = (await request("external-integrations/" + data.id + "/clockify-options")).data
+		expect(options).toMatchObject({ users: [{ id: "u1" }], clients: [{ id: "c1" }], projects: [{ id: "p1", name: "Launch 2" }] })
+		failure = true
+		const failed = await waitForJob((await run()).data.id)
+		expect(failed.status).toBe(4)
+		expect(failed.error_message).toContain("HTTP 500")
+		expect(JSON.stringify(failed)).not.toContain("sensitive provider output")
+		failure = false
+		expect((await waitForJob((await run()).data.id)).status).toBe(3)
+		await request(path, "PATCH", { status: 2 })
+		expect((await run()).status).toBe(400)
+	} finally { release(); await fixture.stop(true) }
+}, 20000)
+
+test("opt-in recurring Clockify imports coalesce missed runs, split large ranges and honor a target client", async () => {
+	const ranges: Array<{ dateRangeStart: string, dateRangeEnd: string }> = []
+	const fixture = Bun.serve({
+		hostname: "127.0.0.1", port: 0,
+		async fetch(req) {
+			ranges.push(await req.json() as any)
+			return Response.json({ items: ranges.length === 1 ? [{
+				timeEntryId: "entry", project_id: "p", project_name: "Project", clientName: "Ignored",
+				start: "2026-03-01T10:00:00Z", end: "2026-03-01T11:00:00Z",
+			}] : [] })
+		},
+	})
+	try {
+		await setup({ PUPLER_ENCRYPTION_KEY: randomBytes(32).toString("base64"), PUPLER_FLEX_JOBS: "1", PUPLER_DISABLE_JOB_WORKER: "false" })
+		const { data } = await request("external-integrations/clockify", "POST", { ...integration, reports_base_url: fixture.url.href })
+		const client = (await request("clients", "POST", { name: "Assigned" })).data
+		const schedule = (await request("import-schedules", "POST", {
+			integration_id: data.id, name: "Daily", cadence: 3, timezone: "Europe/Helsinki", next_run_at: "2026-01-03T08:30:00+02:00", lookback_days: 61, target_client_id: client.id,
+		})).data
+		const job = await waitForJob(1)
+		expect(job.status).toBe(3)
+		expect(ranges).toHaveLength(3)
+		expect(ranges[1]!.dateRangeStart).toBe(ranges[0]!.dateRangeEnd)
+		expect(Date.parse(ranges[0]!.dateRangeEnd) - Date.parse(ranges[0]!.dateRangeStart)).toBe(30 * 86400000)
+		expect((await request("jobs")).data).toHaveLength(1)
+		const next = (await request("import-schedules/" + schedule.id)).data.next_run_at
+		expect(Date.parse(next)).toBeGreaterThan(Date.now())
+		expect(new Intl.DateTimeFormat("fi-FI", { timeZone: "Europe/Helsinki", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(next)).replace(".", ":")).toBe("08:30")
+		expect((await request("projects")).data[0].client_id).toBe(client.id)
+		expect((await request("clients")).data).toHaveLength(1)
+	} finally { await fixture.stop(true) }
+})
+
+test("every protected Bun route requires authentication before parsing a request in the native server", async () => {
+	await setup()
+	const paths = [...readFileSync("src/main.ts", "utf8").matchAll(/"(\/(?:api\/[^"\s]+|mcp|version))":/g)]
+		.map(match => match[1]!)
+		.filter(path => !/^\/api\/auth\/(?:login|logout|session|invites\/|passkey\/)/.test(path) && path !== "/api/*")
+		.map(path => path.replace(/:\w+/g, "1"))
+	expect(paths).toContain("/mcp")
+	for (const path of paths) {
+		for (const method of ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]) {
+			for (const headers of [{}, { Cookie: owner, Authorization: "Bearer invalid" }] as Record<string, string>[]) {
+				const body = ["POST", "PUT", "PATCH"].includes(method) ? "unparseable" : undefined
+				const res = await fetch(base + path, { method, headers, body, redirect: "manual" })
+				expect(res.status, method + " " + path).toBe(401)
+				await res.body?.cancel()
+			}
+		}
+	}
+	const other = await member()
+	expect((await request("update", "GET", undefined, other)).status).toBe(403)
+	expect((await request("update", "POST", {})).status).toBe(409)
+	expect((await request("update")).data).toMatchObject({ supported: false, available: false })
+	expect((await fetch(base + "/version", { headers: { Cookie: owner } })).status).toBe(200)
+}, 15000)
+
+test("user removal cascades to memberships, sessions, API keys, OAuth grants and pending upload links", async () => {
+	await setup()
+	const other = await member()
+	const key = (await request("auth/api-keys", "POST", { name: "test" }, other)).data.key
+	await request("shopping-lists/1/members", "POST", { username: "other", role: "editor" })
+	await request("todo-lists/1/members", "POST", { username: "other", role: 2 })
+	const { access_token: token } = await connect(undefined, other)
+	const pending = await prepareImage(token)
+	const saved = await prepareImage(token)
+	const png = readFileSync("src/web/favicon.png")
+	expect((await fetch(saved.upload_url, { method: "PUT", body: png })).status).toBe(200)
+	expect((await request("users/1", "DELETE")).status).toBe(400)
+	expect((await request("users/2", "DELETE")).status).toBe(204)
+	expect((await request("auth/session", "GET", undefined, other)).status).toBe(401)
+	expect((await request("groups", "GET", undefined, "", { Authorization: "Bearer " + key })).status).toBe(401)
+	expect((await fetch(pending.upload_url, { method: "PUT", body: png })).status).toBe(401)
+	expect((await rpc(token, "tools/list")).response.status).toBe(401)
+	expect((await request("shopping-lists/1")).data.members).toHaveLength(1)
+	expect((await request("todo-lists/1")).data.members).toHaveLength(1)
+})
+
+test("Clockify lookup paginates without blocking, reports provider errors, and rechecks the signed-in user", async () => {
+	let release: () => void = () => {}
+	let received: () => void = () => {}
+	let pending = Promise.resolve()
+	let failure = false
+	const fixture = Bun.serve({
+		hostname: "127.0.0.1", port: 0,
+		async fetch(req) {
+			received()
+			await pending
+			if (failure) return new Response("private response", { status: 503 })
+			if (new URL(req.url).searchParams.get("page") === "1") {
+				return Response.json(Array.from({ length: 200 }, (_, i) => ({ id: "x" + i, name: "X " + i })))
+			}
+			return Response.json([{ id: "a1", name: "Alpha" }])
+		},
+	})
+	try {
+		await setup({ PUPLER_ENCRYPTION_KEY: randomBytes(32).toString("base64") })
+		await request("external-integrations/clockify", "POST", { ...integration, api_base_url: fixture.url.href })
+		const path = "external-integrations/1/clockify-options"
+		const work = await request(path)
+		expect(work.data.users).toHaveLength(201)
+		expect(work.data.users[0].name).toBe("Alpha")
+		failure = true
+		const bad = await request(path)
+		expect(bad.status).toBe(502)
+		expect(bad.data.error).toContain("503")
+		expect(bad.data.error).not.toContain("private")
+		failure = false
+		pending = new Promise<void>(resolve => { release = resolve })
+		const waitForRequest = new Promise<void>(resolve => { received = resolve })
+		const response = request(path)
+		await waitForRequest
+		expect((await fetch(base + "/health", { signal: AbortSignal.timeout(2000) })).status).toBe(200)
+		expect((await request("auth/logout", "POST", {})).status).toBe(204)
+		release()
+		expect((await response).status).toBe(403)
+	} finally {
+		release()
+		await fixture.stop(true)
+	}
+})
+
+test("import embeds older zero-size pictures, shares bytes safely and rejects symlinks, missing files and schema drift", async () => {
+	const target = temporary()
+	const source = join(root, "legacy.sqlite")
+	const folder = join(root, "files", "pictures")
+	const file = join(folder, "a.png")
+	const now = "2026-10-10T18:20:00+03:00"
+	const bytes = readFileSync("src/web/favicon.png")
+	const run = () => Bun.spawnSync(["dist/pupler-import", source, target])
+	const failure = (reason: string) => {
+		const result = run()
+		expect(result.exitCode).toBe(1)
+		expect(result.stderr.toString()).toContain(reason)
+		expect(existsSync(target)).toBe(false)
+		expect(readdirSync(root).some(name => name.includes(".import-"))).toBe(false)
+	}
+	migrateDatabase(source)
+	const sqlite = new Database(source)
+	sqlite.run("INSERT INTO files(path,content_type,filename,size_bytes,created_at) VALUES ('pictures/a.png','image/png','original.png',0,?)", [now])
+	sqlite.run("INSERT INTO products(name,category,is_perishable,picture_file_id,created_at,updated_at) VALUES ('Bread','Food',0,1,?,?)", [now, now])
+	sqlite.run("INSERT INTO receipts(store_name,currency,purchased_at,picture_file_id,created_at,updated_at) VALUES ('Market','EUR',?,1,?,?)", [now, now, now])
+	sqlite.run("INSERT INTO recipes(name,is_active,created_at,updated_at) VALUES ('Toast',1,?,?)", [now, now])
+	sqlite.run("INSERT INTO recipe_images(recipe_id,file_id,created_at) VALUES (1,1,?)", [now])
+	sqlite.close()
+	mkdirSync(folder, { recursive: true })
+	failure("Missing or unsafe")
+	symlinkSync(join(root, "legacy.sqlite"), file)
+	failure("Missing or unsafe")
+	rmSync(file)
+	writeFileSync(file, bytes)
+	const drift = new Database(source)
+	drift.run("ALTER TABLE users ADD COLUMN future_field TEXT")
+	drift.close()
+	failure("users.future_field")
+	const restore = new Database(source)
+	restore.run("ALTER TABLE users DROP COLUMN future_field")
+	restore.run("UPDATE files SET size_bytes = 12")
+	restore.close()
+	failure("unexpected file size")
+	const fix = new Database(source)
+	fix.run("UPDATE files SET size_bytes = 0")
+	fix.close()
+	const original = readFileSync(source)
+	expect(run().exitCode).toBe(0)
+	expect(statSync(target).mode & 0o777).toBe(0o600)
+	expect(readFileSync(source)).toEqual(original)
+	rmSync(file)
+	await start(target)
+	owner = (await request("auth/setup", "POST", credentials)).cookie
+	const image = async (path: string) => {
+		const response = await fetch(base + "/api/" + path, { headers: { Cookie: owner } })
+		expect(response.status).toBe(200)
+		expect(response.headers.get("content-type")).toBe("image/png")
+		expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes)
+	}
+	const product = (await request("products/1")).data
+	expect(product.created_at).toBe("2026-10-10T15:20:00.000Z")
+	expect(product.picture_file.size_bytes).toBe(bytes.length)
+	await image("products/1/picture")
+	expect((await request("products/1/picture", "DELETE")).status).toBe(204)
+	await stop()
+	await start(target)
+	await image("receipts/1/picture")
+	expect((await request("receipts/1", "DELETE")).status).toBe(204)
+	await image("recipes/1/pictures/1")
+	expect((await request("recipes/1/pictures/1", "DELETE")).status).toBe(204)
+	expect((await request("recipes/1/pictures")).data).toEqual([])
+})
+
+test("a cold backup reopens independently, carries files and sessions and never repairs the source", async () => {
+	const source = await setup()
+	const target = join(root, "restore.flexdb")
+	const backup = (from = source, to = target) => Bun.spawnSync(["dist/pupler-flex", "--backup", from, to], { timeout: 5000 })
+	const body = new FormData()
+	const bytes = Buffer.concat([readFileSync("src/web/favicon.png"), randomBytes(350000)])
+	body.append("file", new File([bytes], "receipt.png", { type: "image/png" }))
+	expect((await request("products", "POST", { is_perishable: false, name: "Cold backup", category: "Test" })).status).toBe(201)
+	expect((await fetch(base + "/api/products/1/picture", { method: "POST", headers: { Cookie: owner }, body })).status).toBe(200)
+	expect(backup().exitCode).toBe(1)
+	expect(existsSync(target)).toBe(false)
+	await stop()
+	const original = readFileSync(source)
+	expect(backup().exitCode).toBe(0)
+	expect(statSync(target).mode & 0o777).toBe(0o600)
+	const saved = readFileSync(target)
+	expect(backup().exitCode).toBe(1)
+	expect(backup(source, source).exitCode).toBe(1)
+	expect(readFileSync(target).equals(saved)).toBe(true)
+	expect(readFileSync(source).equals(original)).toBe(true)
+	const broken = join(root, "damaged.flexdb")
+	const copy = join(root, "unpublished.flexdb")
+	for (const content of [Buffer.from("not a database"), original.subarray(0, original.length - 7)]) {
+		writeFileSync(broken, content)
+		expect(backup(broken, copy).exitCode).toBe(1)
+		expect(existsSync(copy)).toBe(false)
+		expect(readFileSync(broken).equals(content)).toBe(true)
+	}
+	expect(readdirSync(root).filter(file => file.includes(".backup-"))).toEqual([])
+	await start(target)
+	expect((await request("products/1")).data.name).toBe("Cold backup")
+	const image = await fetch(base + "/api/products/1/picture", { headers: { Cookie: owner } })
+	expect(Buffer.from(await image.arrayBuffer()).equals(bytes)).toBe(true)
+	expect((await request("products", "POST", { is_perishable: false, name: "After", category: "Test" })).data.id).toBe(2)
+	await stop()
+	expect(readFileSync(source).equals(original)).toBe(true)
+})
+
+test("startup refuses SQLite, invalid FlexDB data, symlinks and a second writer without replacing files", async () => {
+	const path = await setup()
+	const open = (file: string) => Bun.spawnSync(["dist/pupler-flex", "26972", file], { timeout: 2000 })
+	const original = readFileSync(path)
+	expect(open(path).stderr.toString()).toContain("exclusive lock")
+	expect(readFileSync(path)).toEqual(original)
+	await stop()
+	const sqlite = join(root, "test.sqlite")
+	migrateDatabase(sqlite)
+	const copy = readFileSync(sqlite)
+	expect(open(sqlite).exitCode).toBe(1)
+	expect(readFileSync(sqlite)).toEqual(copy)
+	const alias = join(root, "link.flexdb")
+	symlinkSync(path, alias)
+	expect(open(alias).exitCode).toBe(1)
+	expect(readFileSync(path)).toEqual(original)
+	const invalid = join(root, "invalid.flexdb")
+	writeFileSync(invalid, "Not a database")
+	expect(open(invalid).exitCode).toBe(1)
+	expect(readFileSync(invalid, "utf8")).toBe("Not a database")
+})
+
+test("catalog filtering folds Finnish names, respects nullable fields and validates empty results", async () => {
+	await setup()
+	expect((await request("products?is_perishable=maybe")).status).toBe(400)
+	expect((await request("products?unsupported=test")).status).toBe(400)
+	expect((await request("users?password_hash=null")).status).toBe(400)
+	const name = "Öljy ja leipä"
+	expect((await request("products", "POST", { is_perishable: false, name, category: "Food" })).status).toBe(201)
+	expect((await request("products?name=" + encodeURIComponent(name.toUpperCase()))).data).toHaveLength(1)
+	expect((await request("products?name_contains=LEIP%C3%84&barcode=null")).data).toHaveLength(1)
+	expect((await request("products?name=Leip%C3%A4")).data).toEqual([])
+	expect((await request("groups", "POST", { name: "Käyttö" })).status).toBe(201)
+	expect((await request("groups", "POST", { name: "KÄYTTÖ" })).status).toBe(409)
+})
+
+test("the configured public origin binds HTTPS cookies, OAuth metadata, invitations and multiple passkey algorithms", async () => {
+	const site = "https://pupler.example.test:8443"
+	const path = await setup({ PUBLIC_ORIGIN: site + "/" })
+	const login = await fetch(base + "/api/auth/login", { method: "POST", headers: { Origin: site, "Content-Type": "application/json" }, body: JSON.stringify(credentials) })
+	expect(login.headers.get("set-cookie")).toContain("Secure")
+	const discovery = await fetch(base + "/.well-known/oauth-authorization-server", { headers: { "X-Forwarded-Host": "other.invalid" } })
+	expect(await discovery.json()).toMatchObject({ issuer: site, token_endpoint: site + "/oauth/token" })
+	await member()
+	expect((await request("users/2/invite", "POST", {})).data.url).toStartWith(site + "/invite/")
+	const keys = [-7, -257, -8].map(alg => authenticator(alg, site))
+	for (const key of keys) {
+		const options = (await request("auth/passkeys/options", "POST", {})).data
+		expect(options.rp.id).toBe("pupler.example.test")
+		const result = await request("auth/passkeys", "POST", key.create(options.challenge))
+		expect(result.status, JSON.stringify(result.data)).toBe(201)
+	}
+	await stop()
+	await start(path, { PUBLIC_ORIGIN: site })
+	for (const key of keys) {
+		expect((await request("auth/passkey/verify", "POST", await key.assertion(1, false), "")).status).toBe(401)
+		expect((await request("auth/passkey/verify", "POST", await key.assertion(1), "")).status).toBe(200)
+	}
+})
+
+test("invalid public origins are rejected before creating a database", () => {
+	const path = temporary()
+	for (const value of ["", "http://nonlocal.test", "ftp://invalid", "*", "https://user:pass@site.test", "https://site.test/path", "https://site.test?value", "https://site.test#frag", "https://site.test:65536"]) {
+		const probe = Bun.spawnSync(["dist/pupler-flex", "26972", path], { env: { ...process.env, PUBLIC_ORIGIN: value }, timeout: 1000 })
+		expect(probe.exitCode).toBe(1)
+		expect(probe.stderr.toString()).toContain("PUBLIC_ORIGIN")
+		expect(existsSync(path)).toBe(false)
+	}
+})
+
+test("import supports a passkey-only account and never transfers sessions, invitations or API keys", async () => {
+	const path = temporary()
+	const source = join(root, "legacy.sqlite")
+	const site = "https://pupler.example.test"
+	const key = authenticator(-7, site)
+	migrateDatabase(source)
+	const sqlite = new Database(source)
+	const now = new Date().toISOString()
+	const secret = randomBytes(32).toString("base64url")
+	const digest = (value: string) => createHash("sha256").update(value).digest("hex")
+	sqlite.run("INSERT INTO users (id,name,username,is_admin,created_at,updated_at) VALUES (9,'Passkey user','test',1,?,?)", [now, now])
+	sqlite.run("INSERT INTO passkeys (user_id,credential_id,public_key,counter,transports,created_at) VALUES (9,?,?,1,'[]',?)", [key.id, key.key, now])
+	sqlite.run("INSERT INTO user_sessions(user_id,token_hash,expires_at,created_at) VALUES (9,?, '2099-01-01T00:00:00Z',?)", [digest(secret), now])
+	sqlite.run("INSERT INTO user_invites(user_id,token_hash,expires_at,created_at) VALUES (9,?, '2099-01-01T00:00:00Z',?)", [digest(secret), now])
+	sqlite.run("INSERT INTO user_api_keys(user_id,name,key_hash,prefix,created_at) VALUES (9,'old',?,'pupler_',?)", [digest("pupler_" + secret), now])
+	sqlite.close()
+	expect(Bun.spawnSync(["dist/pupler-import", source, path]).exitCode).toBe(0)
+	await start(path, { PUBLIC_ORIGIN: site })
+	expect((await request("auth/session", "GET", undefined, "pupler_flex_session=" + secret)).status).toBe(401)
+	expect((await request("auth/invites/" + secret)).status).toBe(404)
+	expect((await request("auth/session", "GET", undefined, "", { Authorization: "Bearer pupler_" + secret })).status).toBe(401)
+	expect((await request("auth/passkey/verify", "POST", await key.assertion(1), "")).status).toBe(401)
+	expect((await request("auth/passkey/verify", "POST", await key.assertion(2), "")).data.user.id).toBe(9)
+})
+
+test("inventory counts follow nested moves, consumption, search and detachment", async () => {
+	await setup()
+	const container = (name: string, parent_container_id: number | null = null) =>
+		request("inventory-containers", "POST", { name, parent_container_id })
+	const item = (name: string, container_id: number | null) =>
+		request("inventory-items", "POST", { name, container_id, quantity: 1, unit: "pcs" })
+	const summary = async (filters = "") => (await request("inventory-containers?view=tree" + filters)).data
+	expect(await summary()).toEqual({ mode: "active", item_count: 0, unassigned_count: 0, containers: [] })
+	expect((await container("Kitchen")).status).toBe(201)
+	expect((await container("Freezer", 1)).status).toBe(201)
+	expect((await container("Drawer", 2)).status).toBe(201)
+	expect((await item("Hernekeitto", 1)).status).toBe(201)
+	expect((await item("Jääpala", 3)).status).toBe(201)
+	expect((await item("Coffee", null)).status).toBe(201)
+	expect(await summary()).toMatchObject({
+		item_count: 3, unassigned_count: 1, containers: [
+			{ id: 3, name: "Drawer", direct_count: 1, item_count: 1 },
+			{ id: 2, name: "Freezer", direct_count: 0, item_count: 1 },
+			{ id: 1, name: "Kitchen", direct_count: 1, item_count: 2 },
+		],
+	})
+	expect((await summary("&q=J%C3%84%C3%84")).containers[2].item_count).toBe(1)
+	expect((await request("inventory-containers/1", "PATCH", { parent_container_id: 3 })).status).toBe(400)
+	expect((await request("inventory-containers/3", "PATCH", { parent_container_id: 1 })).status).toBe(200)
+	expect((await request("inventory-items/3", "PATCH", { container_id: 3 })).status).toBe(200)
+	expect((await request("inventory-items/2", "PATCH", { consumed_at: "2026-03-04T10:00:00Z" })).status).toBe(200)
+	expect((await summary()).containers.map((row: any) => row.item_count)).toEqual([1, 0, 2])
+	expect((await summary("&mode=consumed")).containers.map((row: any) => row.item_count)).toEqual([1, 0, 1])
+	expect((await summary("&mode=all")).containers.map((row: any) => row.item_count)).toEqual([2, 0, 3])
+	expect((await request("inventory-containers/3", "DELETE")).status).toBe(204)
+	expect(await summary("&mode=all")).toMatchObject({ item_count: 3, unassigned_count: 2 })
+	expect((await request("inventory-containers?view=tree&mode=unknown")).status).toBe(400)
+	expect((await request("inventory-containers?view=tree&extra=1")).status).toBe(400)
+})
+
+test("creation requires explicit catalog flags, receipt currency and shopping fields", async () => {
+	await setup()
+	const recipe = { name: "Bread" }
+	expect((await request("recipes", "POST", recipe)).status).toBe(400)
+	expect((await request("recipes", "POST", { ...recipe, is_active: false })).data.id).toBe(1)
+	for (const [path, body] of [
+		["products", { name: "Flour", category: "Food" }],
+		["receipts", { store_name: "Store", purchased_at: "2026-03-01T10:00:00Z" }],
+		["recipe-ingredients", { recipe_id: 1, name: "Flour", quantity: 1, unit: "kg" }],
+		["shopping-list-items", { name: "Bread", quantity: 1, unit: "pcs" }],
+		["shopping-list-items", { name: "Bread", quantity: 1, done: false }],
+		["shopping-list-items", { name: "Bread", unit: "pcs", done: false }],
+	] as const) {
+		expect((await request(path, "POST", body)).status).toBe(400)
+		expect((await request(path)).data).toEqual([])
+	}
+})
+
+test("inventory dates round-trip with their offset, sort and filter by instant", async () => {
+	await setup()
+	for (const expires_at of ["2026-12-10T22:00:00Z", "2026-12-11T00:30:00+03:00", "2026-12-10T21:15:00-03:00"]) {
+		const item = await request("inventory-items", "POST", { name: "Cherries", quantity: 3, unit: "kg", expires_at })
+		expect(item.data.expires_at).toBe(expires_at)
+	}
+	const ordered = await request("inventory-items?sort=expires_at")
+	expect(ordered.data.map((item: { id: number }) => item.id)).toEqual([2, 1, 3])
+	expect((await request("inventory-items?expires_at=2026-12-10T21:30:00Z")).data).toMatchObject([{ id: 2 }])
+	expect((await request("inventory-items?expires_at=tomorrow")).status).toBe(400)
+})

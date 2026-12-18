@@ -3,6 +3,9 @@
 .tmp
 node_modules
 pupler.db
+flexscript
+*.flexdb
+*.flexdb.*
 *.sqlite
 .DS_Store
 __pycache__/

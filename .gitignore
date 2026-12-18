@@ -16,3 +16,6 @@ dist/
 files
 .playwright-mcp/
 backups
+/flexscript/
+*.flexdb
+*.flexdb.*
