@@ -14,6 +14,8 @@ export const scopes = {
 	"inventory:write": "Add, edit, consume and delete inventory items and containers",
 	"shopping_lists:read": "View shopping lists and their items",
 	"shopping_lists:write": "Create and edit shopping lists, items and sharing",
+	"todos:read": "View todo lists and todos",
+	"todos:write": "Create, edit, archive, delete and share todo lists and todos",
 } as const
 export type Scope = keyof typeof scopes
 export const secret = () => randomBytes(32).toString("base64url")

@@ -730,3 +730,400 @@ test("products:write enforces OAuth scope, returns step-up challenge and updates
 	expect(revoked.body).toEqual({ error: "insufficient_scope", scope: "products:write" })
 	expect((await postForm("/oauth/token", { grant_type: "refresh_token", refresh_token: nextTokens.refresh_token, client_id: receiptWriter.client_id, resource: `${server.baseUrl}/mcp`, scope: "products:write" })).status).toBe(400)
 }, 30000)
+
+test("todo MCP tools discover metadata, manage lists and todos, filter due dates and match REST state", async () => {
+	server = await TestServer.start()
+	const { access_token: token } = await connect("todos:read todos:write")
+	const sdk = new Client({ name: "test", version: "1" })
+	const readTools = ["list_todo_lists", "get_todo_list", "list_todos", "get_todo", "list_todo_list_members"]
+	const writeTools = ["create_todo_list", "rename_todo_list", "set_todo_list_visibility", "create_todo", "update_todo", "share_todo_list", "set_todo_list_member_role"]
+	const destructiveTools = ["delete_todo_list", "delete_todo", "remove_todo_list_member"]
+	let homeId = 0
+	let workId = 0
+	let payBillsId = 0
+	try {
+		await sdk.connect(new StreamableHTTPClientTransport(new URL(`${server.baseUrl}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }))
+		const { tools } = await sdk.listTools()
+		const byName = (name: string) => tools.find(item => item.name === name)!
+		for (const name of readTools) {
+			expect(byName(name)).toBeDefined()
+			expect(byName(name).annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false })
+			expect((byName(name)._meta as any)?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["todos:read"] }])
+		}
+		for (const name of writeTools) {
+			expect(byName(name)).toBeDefined()
+			expect(byName(name).annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, openWorldHint: false })
+			expect((byName(name)._meta as any)?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["todos:write"] }])
+		}
+		for (const name of destructiveTools) {
+			expect(byName(name)).toBeDefined()
+			expect(byName(name).annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: false })
+			expect((byName(name)._meta as any)?.securitySchemes).toEqual([{ type: "oauth2", scopes: ["todos:write"] }])
+		}
+		const home = await sdk.callTool({ name: "create_todo_list", arguments: { name: "Home" } })
+		expect(home.isError).not.toBe(true)
+		expect(home.structuredContent).toMatchObject({ name: "Home", role: "editor", hidden: false })
+		homeId = (home.structuredContent as { id: number }).id
+		const work = await sdk.callTool({ name: "create_todo_list", arguments: { name: "Work" } })
+		expect(work.isError).not.toBe(true)
+		workId = (work.structuredContent as { id: number }).id
+		const payBills = await sdk.callTool({ name: "create_todo", arguments: { list_id: homeId, title: "  Pay bills  ", notes: "Electricity", due_at: "2026-12-21T12:00:00+03:00" } })
+		expect(payBills.isError).not.toBe(true)
+		expect(payBills.structuredContent).toMatchObject({ todo_list_id: homeId, title: "Pay bills", notes: "Electricity", status: "open", due_at: "2026-12-21T12:00:00+03:00", completed_at: null })
+		payBillsId = (payBills.structuredContent as { id: number }).id
+	} finally {
+		await sdk.close()
+	}
+	const listPage1 = (await tool(token, "list_todo_lists", { limit: 1 })).body.result.structuredContent
+	expect(listPage1.todo_lists).toMatchObject([{ id: workId, name: "Work", role: "editor", hidden: false }])
+	expect(listPage1.next_before_id).toBe(workId)
+	const listPage2 = (await tool(token, "list_todo_lists", { limit: 1, before_id: listPage1.next_before_id })).body.result.structuredContent
+	expect(listPage2.todo_lists).toMatchObject([{ id: homeId, name: "Home", role: "editor", hidden: false }])
+	expect(listPage2.next_before_id).toBeNull()
+	expect((await tool(token, "get_todo_list", { list_id: homeId })).body.result.structuredContent).toMatchObject({ id: homeId, name: "Home", role: "editor", hidden: false, members: [{ role: "editor" }] })
+	const buyMilk = (await tool(token, "create_todo", { list_id: homeId, title: "Buy milk" })).body.result.structuredContent
+	const sendReport = (await tool(token, "create_todo", { list_id: workId, title: "Send report", due_at: "2026-12-21T10:00:00Z" })).body.result.structuredContent
+	const sameDue = (await tool(token, "create_todo", { list_id: workId, title: "Equal instant", due_at: "2026-12-21T09:00:00Z" })).body.result.structuredContent
+	const doneTodo = (await tool(token, "create_todo", { list_id: workId, title: "Already done", status: "done", completed_at: "2026-12-19T07:00:00Z" })).body.result.structuredContent
+	expect(doneTodo).toMatchObject({ status: "done", completed_at: "2026-12-19T07:00:00Z" })
+	expect((await tool(token, "list_todos")).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([sameDue.id, sendReport.id, buyMilk.id, payBillsId])
+	const homePage1 = (await tool(token, "list_todos", { list_id: homeId, limit: 1 })).body.result.structuredContent
+	expect(homePage1.todos.map((item: any) => item.id)).toEqual([buyMilk.id])
+	expect(homePage1.next_before_id).toBe(buyMilk.id)
+	expect((await tool(token, "list_todos", { list_id: homeId, limit: 1, before_id: homePage1.next_before_id })).body.result.structuredContent).toMatchObject({ todos: [{ id: payBillsId }], next_before_id: null })
+	expect((await tool(token, "list_todos", { status: "done" })).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([doneTodo.id])
+	expect((await tool(token, "list_todos", { query: "milk" })).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([buyMilk.id])
+	sql(db => {
+		const now = "2026-12-20T00:00:00Z"
+		const insert = db.query("INSERT INTO todos (todo_list_id, title, status, due_at, created_at, updated_at) VALUES (?, ?, 1, '2027-01-01T00:00:00Z', ?, ?)")
+		for (let i = 0; i < 60; i++) insert.run(workId, `Noise ${i}`, now, now)
+	})
+	const duePage1 = (await tool(token, "list_todos", { due_after: "2026-12-21T09:00:00Z", due_before: "2026-12-21T09:00:00Z", limit: 1 })).body.result.structuredContent
+	expect(duePage1.todos.map((item: any) => item.id)).toEqual([sameDue.id])
+	expect(duePage1.next_before_id).toBe(sameDue.id)
+	expect((await tool(token, "list_todos", { due_after: "2026-12-21T09:00:00Z", due_before: "2026-12-21T09:00:00Z", limit: 1, before_id: duePage1.next_before_id })).body.result.structuredContent).toMatchObject({ todos: [{ id: payBillsId }], next_before_id: null })
+	expect((await tool(token, "list_todos", { due_after: "2026-12-21T09:30:00Z", due_before: "2026-12-21T12:00:00Z" })).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([sendReport.id])
+	sql(db => db.query("DELETE FROM todos WHERE title LIKE 'Noise %'").run())
+	expect((await tool(token, "get_todo", { todo_id: payBillsId })).body.result.structuredContent).toMatchObject({ id: payBillsId, title: "Pay bills", notes: "Electricity", status: "open" })
+	const completed = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { title: "Pay electric bill", notes: "Paid online", due_at: "2026-12-22T09:00:00Z", status: "done" } })).body.result.structuredContent
+	expect(completed).toMatchObject({ title: "Pay electric bill", notes: "Paid online", due_at: "2026-12-22T09:00:00Z", status: "done" })
+	expect(completed.completed_at).not.toBeNull()
+	const repeatedDone = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { title: "Pay electric bill again", status: "done" } })).body.result.structuredContent
+	expect(repeatedDone).toMatchObject({ title: "Pay electric bill again", status: "done", completed_at: completed.completed_at })
+	const cleared = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { notes: null, due_at: null } })).body.result.structuredContent
+	expect(cleared).toMatchObject({ notes: null, due_at: null, status: "done", completed_at: completed.completed_at })
+	const archived = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { status: "archived" } })).body.result.structuredContent
+	expect(archived).toMatchObject({ status: "archived", completed_at: completed.completed_at })
+	expect((await tool(token, "list_todos", { status: "archived" })).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([payBillsId])
+	expect((await tool(token, "list_todos", { status: "all" })).body.result.structuredContent.todos).toHaveLength(5)
+	const reopened = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { status: "open" } })).body.result.structuredContent
+	expect(reopened).toMatchObject({ status: "open", completed_at: null })
+	const explicitDone = (await tool(token, "update_todo", { todo_id: payBillsId, changes: { status: "done", completed_at: "2026-12-20T08:00:00Z" } })).body.result.structuredContent
+	expect(explicitDone).toMatchObject({ status: "done", completed_at: "2026-12-20T08:00:00Z" })
+	const restLists = await server.call<Array<{ id: number; name: string }>>("/api/todo-lists")
+	expect(restLists.response.status).toBe(200)
+	expect(restLists.body.map(item => item.name)).toEqual(["Home", "Work"])
+	const restTodos = await server.call<Array<{ id: number; status: number; completed_at: string | null }>>("/api/todos")
+	expect(restTodos.response.status).toBe(200)
+	expect(restTodos.body.find(item => item.id === payBillsId)).toMatchObject({ status: 2, completed_at: "2026-12-20T08:00:00Z" })
+	expect((await tool(token, "rename_todo_list", { list_id: homeId, name: "Household" })).body.result.structuredContent.name).toBe("Household")
+	expect((await tool(token, "delete_todo", { todo_id: buyMilk.id })).body.result.structuredContent.success).toBe(true)
+	expect((await tool(token, "get_todo", { todo_id: buyMilk.id })).body.result.isError).toBe(true)
+	await server.call("/api/users", { method: "POST", body: { name: "Cascade", username: "cascade", password: "cascade-password" } })
+	expect((await tool(token, "share_todo_list", { list_id: workId, username: "cascade", role: "viewer" })).body.result.structuredContent.members).toHaveLength(2)
+	expect((await tool(token, "delete_todo_list", { list_id: workId })).body.result.structuredContent.success).toBe(true)
+	expect((await tool(token, "get_todo_list", { list_id: workId })).body.result.isError).toBe(true)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todos WHERE todo_list_id = ?").get(workId))).toEqual({ count: 0 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ?").get(workId))).toEqual({ count: 0 })
+}, 30000)
+
+test("todo list MCP visibility persists per member, supports filtering and requires write scope", async () => {
+	server = await TestServer.start()
+	const owner = await connect("todos:read todos:write")
+	const token = owner.access_token
+	const created = (await tool(token, "create_todo_list", { name: "Shared" })).body.result.structuredContent
+	const listId = created.id
+	expect(created.hidden).toBe(false)
+	const visibleId = (await tool(token, "create_todo_list", { name: "Visible" })).body.result.structuredContent.id
+	const archiveId = (await tool(token, "create_todo_list", { name: "Archived" })).body.result.structuredContent.id
+	const todoId = (await tool(token, "create_todo", { list_id: listId, title: "Milk" })).body.result.structuredContent.id
+	const guestUser = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: "Guest", username: "guest", password: "guest" } })
+	expect(guestUser.response.status).toBe(201)
+	const login = await server.call("/api/auth/login", { method: "POST", body: { username: "guest", password: "guest" } })
+	const cookie = login.response.headers.get("set-cookie")!.split(";")[0]!
+	const guest = await connect("todos:read todos:write", cookie)
+	const readOnly = await connect("todos:read", cookie)
+	const visibility = (accessToken: string, id: number, hidden: boolean) => tool(accessToken, "set_todo_list_visibility", { list_id: id, hidden })
+	expect((await visibility(guest.access_token, listId, true)).body.result.isError).toBe(true)
+	expect((await visibility(token, 999999, true)).body.result.isError).toBe(true)
+	await tool(token, "share_todo_list", { list_id: listId, username: "guest", role: "viewer" })
+	const deniedReadOnly = await visibility(readOnly.access_token, listId, true)
+	expect(deniedReadOnly.response.status).toBe(403)
+	expect(deniedReadOnly.body).toEqual({ error: "insufficient_scope", scope: "todos:write" })
+	for (const args of [{ list_id: listId }, { list_id: listId, hidden: "true" }, { list_id: listId, hidden: null }, { list_id: listId, hidden: true, user_id: guestUser.body.id }]) {
+		expect((await tool(guest.access_token, "set_todo_list_visibility", args)).body.result.isError).toBe(true)
+	}
+	expect((await tool(guest.access_token, "get_todo_list", { list_id: listId })).body.result.structuredContent.hidden).toBe(false)
+	expect((await visibility(guest.access_token, listId, true)).body.result.structuredContent).toMatchObject({ id: listId, hidden: true, role: "viewer" })
+	expect((await tool(guest.access_token, "list_todo_lists", { hidden: true })).body.result.structuredContent.todo_lists).toMatchObject([{ id: listId, hidden: true }])
+	expect((await tool(guest.access_token, "list_todo_lists", { hidden: false })).body.result.structuredContent.todo_lists).toEqual([])
+	expect((await tool(guest.access_token, "get_todo_list", { list_id: listId })).body.result.structuredContent.hidden).toBe(true)
+	expect((await tool(token, "get_todo_list", { list_id: listId })).body.result.structuredContent.hidden).toBe(false)
+	expect((await server.call<{ hidden: boolean }>(`/api/todo-lists/${listId}`, { headers: { Cookie: cookie } })).body.hidden).toBe(true)
+	expect((await tool(guest.access_token, "get_todo", { todo_id: todoId })).body.result.structuredContent.title).toBe("Milk")
+	expect((await visibility(token, listId, true)).body.result.structuredContent.hidden).toBe(true)
+	expect((await visibility(token, archiveId, true)).body.result.structuredContent.hidden).toBe(true)
+	expect((await tool(token, "list_todo_lists", { hidden: false })).body.result.structuredContent.todo_lists.map((list: any) => list.id)).toEqual([visibleId])
+	const firstPage = (await tool(token, "list_todo_lists", { hidden: true, limit: 1 })).body.result.structuredContent
+	expect(firstPage.todo_lists.map((list: any) => list.id)).toEqual([archiveId])
+	expect(firstPage.next_before_id).toBe(archiveId)
+	const secondPage = (await tool(token, "list_todo_lists", { hidden: true, limit: 1, before_id: firstPage.next_before_id })).body.result.structuredContent
+	expect(secondPage.todo_lists.map((list: any) => list.id)).toEqual([listId])
+	expect(secondPage.next_before_id).toBeNull()
+	expect((await visibility(guest.access_token, listId, false)).body.result.structuredContent.hidden).toBe(false)
+	expect((await tool(token, "get_todo_list", { list_id: listId })).body.result.structuredContent.hidden).toBe(true)
+	expect((await tool(token, "get_todo_list", { list_id: listId })).body.result.structuredContent.members.every((member: any) => !("hidden" in member))).toBe(true)
+}, 30000)
+
+test("todo MCP enforces privacy, viewer vs editor roles, sharing, OAuth scopes and live grant edits", async () => {
+	server = await TestServer.start()
+	const owner = await connect("todos:read todos:write")
+	const ownerId = (await tool(owner.access_token, "get_account")).body.result.structuredContent.user.id
+	const sharedId = (await tool(owner.access_token, "create_todo_list", { name: "Shared" })).body.result.structuredContent.id
+	const privateId = (await tool(owner.access_token, "create_todo_list", { name: "Private" })).body.result.structuredContent.id
+	const sharedTodoId = (await tool(owner.access_token, "create_todo", { list_id: sharedId, title: "Eggs" })).body.result.structuredContent.id
+	const privateTodoId = (await tool(owner.access_token, "create_todo", { list_id: privateId, title: "Secret" })).body.result.structuredContent.id
+	const createdUser = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: "Guest", username: "guest", password: "guest" } })
+	expect(createdUser.response.status).toBe(201)
+	const guestId = createdUser.body.id
+	const login = await server.call("/api/auth/login", { method: "POST", body: { username: "guest", password: "guest" } })
+	const cookie = login.response.headers.get("set-cookie")!.split(";")[0]!
+	const guest = await connect("todos:read todos:write", cookie)
+	const readOnly = await connect("todos:read", cookie)
+	const unrelated = await connect("receipts:read", cookie)
+	const reads = [
+		{ name: "list_todo_lists", args: {} },
+		{ name: "get_todo_list", args: { list_id: sharedId } },
+		{ name: "list_todos", args: {} },
+		{ name: "get_todo", args: { todo_id: sharedTodoId } },
+		{ name: "list_todo_list_members", args: { list_id: sharedId } },
+	]
+	for (const { name, args } of reads) {
+		const denied = await tool(unrelated.access_token, name, args)
+		expect(denied.response.status).toBe(403)
+		expect(denied.body).toEqual({ error: "insufficient_scope", scope: "todos:read" })
+	}
+	const writes = [
+		{ name: "create_todo_list", args: { name: "No" } },
+		{ name: "rename_todo_list", args: { list_id: sharedId, name: "Changed" } },
+		{ name: "set_todo_list_visibility", args: { list_id: sharedId, hidden: true } },
+		{ name: "delete_todo_list", args: { list_id: sharedId } },
+		{ name: "create_todo", args: { list_id: sharedId, title: "Bread" } },
+		{ name: "update_todo", args: { todo_id: sharedTodoId, changes: { title: "Changed" } } },
+		{ name: "delete_todo", args: { todo_id: sharedTodoId } },
+		{ name: "share_todo_list", args: { list_id: sharedId, username: "test", role: "editor" } },
+		{ name: "set_todo_list_member_role", args: { list_id: sharedId, user_id: ownerId, role: "viewer" } },
+		{ name: "remove_todo_list_member", args: { list_id: sharedId, user_id: ownerId } },
+	]
+	for (const { name, args } of writes) {
+		const denied = await tool(readOnly.access_token, name, args)
+		expect(denied.response.status).toBe(403)
+		expect(denied.body).toEqual({ error: "insufficient_scope", scope: "todos:write" })
+	}
+	expect((await tool(guest.access_token, "list_todo_lists")).body.result.structuredContent.todo_lists).toEqual([])
+	expect((await tool(guest.access_token, "list_todos")).body.result.structuredContent.todos).toEqual([])
+	for (const { name, args } of [
+		{ name: "get_todo_list", args: { list_id: sharedId } },
+		{ name: "get_todo", args: { todo_id: sharedTodoId } },
+		{ name: "list_todo_list_members", args: { list_id: sharedId } },
+		{ name: "list_todos", args: { list_id: sharedId } },
+		{ name: "create_todo", args: { list_id: sharedId, title: "No" } },
+		{ name: "update_todo", args: { todo_id: sharedTodoId, changes: { title: "No" } } },
+		{ name: "delete_todo", args: { todo_id: sharedTodoId } },
+		{ name: "rename_todo_list", args: { list_id: sharedId, name: "No" } },
+		{ name: "delete_todo_list", args: { list_id: sharedId } },
+	]) expect((await tool(guest.access_token, name, args)).body.result.isError).toBe(true)
+	expect((await tool(owner.access_token, "share_todo_list", { list_id: sharedId, username: "guest", role: "viewer" })).body.result.structuredContent.members).toHaveLength(2)
+	expect((await tool(guest.access_token, "list_todo_lists")).body.result.structuredContent.todo_lists).toMatchObject([{ id: sharedId, role: "viewer" }])
+	expect((await tool(guest.access_token, "get_todo_list", { list_id: sharedId })).body.result.structuredContent.role).toBe("viewer")
+	expect((await tool(guest.access_token, "list_todos")).body.result.structuredContent.todos.map((item: any) => item.id)).toEqual([sharedTodoId])
+	expect((await tool(guest.access_token, "get_todo", { todo_id: sharedTodoId })).body.result.structuredContent.title).toBe("Eggs")
+	expect((await tool(guest.access_token, "list_todo_list_members", { list_id: sharedId })).body.result.structuredContent.members).toHaveLength(2)
+	expect((await tool(guest.access_token, "get_todo_list", { list_id: privateId })).body.result.isError).toBe(true)
+	for (const [name, privateArgs, missingArgs] of [
+		["get_todo", { todo_id: privateTodoId }, { todo_id: 999999 }],
+		["update_todo", { todo_id: privateTodoId, changes: { title: "No" } }, { todo_id: 999999, changes: { title: "No" } }],
+		["delete_todo", { todo_id: privateTodoId }, { todo_id: 999999 }],
+	] as const) {
+		const inaccessible = await tool(guest.access_token, name, privateArgs)
+		const missing = await tool(guest.access_token, name, missingArgs)
+		expect(inaccessible.body.result.isError).toBe(true)
+		expect(missing.body.result.isError).toBe(true)
+		expect(inaccessible.body.result.content[0].text).toBe("Todo not found")
+		expect(missing.body.result.content[0].text).toBe("Todo not found")
+	}
+	for (const { name, args } of writes.filter(entry => !["create_todo_list", "set_todo_list_visibility"].includes(entry.name))) {
+		const denied = await tool(guest.access_token, name, args)
+		expect(denied.response.status).toBe(200)
+		expect(denied.body.result.isError).toBe(true)
+		expect(denied.body.result.content[0].text).toBe("Editor access required")
+	}
+	expect((await tool(owner.access_token, "get_todo", { todo_id: sharedTodoId })).body.result.structuredContent).toMatchObject({ title: "Eggs", status: "open" })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todos WHERE todo_list_id = ?").get(sharedId))).toEqual({ count: 1 })
+	expect((await tool(owner.access_token, "set_todo_list_member_role", { list_id: sharedId, user_id: guestId, role: "editor" })).body.result.structuredContent.members).toMatchObject([{ role: "editor" }, { role: "editor" }])
+	const added = (await tool(guest.access_token, "create_todo", { list_id: sharedId, title: "Allowed" })).body.result.structuredContent
+	expect(added.title).toBe("Allowed")
+	expect((await tool(guest.access_token, "update_todo", { todo_id: added.id, changes: { status: "done" } })).body.result.structuredContent.status).toBe("done")
+	expect((await tool(owner.access_token, "set_todo_list_member_role", { list_id: sharedId, user_id: ownerId, role: "viewer" })).body.result.isError).toBe(true)
+	expect((await tool(owner.access_token, "remove_todo_list_member", { list_id: sharedId, user_id: ownerId })).body.result.isError).toBe(true)
+	expect((await tool(owner.access_token, "remove_todo_list_member", { list_id: sharedId, user_id: guestId })).body.result.structuredContent.success).toBe(true)
+	expect((await tool(guest.access_token, "list_todo_lists")).body.result.structuredContent.todo_lists).toEqual([])
+	const grantId = (sql(db => db.query("SELECT grant_id FROM oauth_tokens WHERE hash = ?").get(hash(unrelated.access_token))) as { grant_id: string }).grant_id
+	const expanded = await server.call<{ scope: string }>(`/api/auth/connections/${grantId}`, { method: "PATCH", headers: { Cookie: cookie }, body: { scope: "receipts:read todos:read todos:write" } })
+	expect(expanded.response.status).toBe(200)
+	expect((await tool(unrelated.access_token, "list_todo_lists")).body.result.structuredContent.todo_lists).toEqual([])
+	expect((await tool(unrelated.access_token, "create_todo_list", { name: "Expanded" })).body.result.structuredContent.name).toBe("Expanded")
+}, 30000)
+
+test("todo MCP rejects invalid inputs, duplicate sharing and missing resources without mutating data", async () => {
+	server = await TestServer.start()
+	const { access_token: token } = await connect("todos:read todos:write")
+	const ownerId = (await tool(token, "get_account")).body.result.structuredContent.user.id
+	const listId = (await tool(token, "create_todo_list", { name: "Shared" })).body.result.structuredContent.id
+	const created = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: "Guest", username: "guest", password: "guest" } })
+	expect(created.response.status).toBe(201)
+	for (const args of [{ name: "   " }, { name: "Valid", extra: true }]) expect((await tool(token, "create_todo_list", args)).body.result.isError).toBe(true)
+	for (const args of [
+		{ list_id: listId, title: "   " },
+		{ list_id: listId, title: "Bad due", due_at: "tomorrow" },
+		{ list_id: listId, title: "Bad status", status: "pending" },
+		{ list_id: 999999, title: "Missing list" },
+	]) expect((await tool(token, "create_todo", args)).body.result.isError).toBe(true)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todos").get())).toEqual({ count: 0 })
+	const todoId = (await tool(token, "create_todo", { list_id: listId, title: "Keep me" })).body.result.structuredContent.id
+	for (const changes of [{}, { title: "   " }, { status: "cancelled" }, { due_at: "bad" }, { extra: true }]) {
+		expect((await tool(token, "update_todo", { todo_id: todoId, changes })).body.result.isError).toBe(true)
+	}
+	expect((await tool(token, "get_todo", { todo_id: todoId })).body.result.structuredContent).toMatchObject({ title: "Keep me", status: "open", due_at: null })
+	for (const args of [{ limit: 101 }, { status: "cancelled" }, { due_after: "bad" }, { list_id: 999999 }]) expect((await tool(token, "list_todos", args)).body.result.isError).toBe(true)
+	expect((await tool(token, "list_todo_lists", { hidden: "true" })).body.result.isError).toBe(true)
+	expect((await tool(token, "share_todo_list", { list_id: listId, username: "guest", role: "viewer" })).body.result.structuredContent.members).toHaveLength(2)
+	for (const args of [
+		{ list_id: listId, username: "guest", role: "editor" },
+		{ list_id: listId, username: "missing", role: "viewer" },
+		{ list_id: listId, username: "test", role: "invalid" },
+	]) expect((await tool(token, "share_todo_list", args)).body.result.isError).toBe(true)
+	for (const args of [
+		{ list_id: listId, user_id: ownerId, role: "viewer" },
+		{ list_id: listId, user_id: 999999, role: "editor" },
+		{ list_id: listId, user_id: created.body.id, role: "invalid" },
+	]) expect((await tool(token, "set_todo_list_member_role", args)).body.result.isError).toBe(true)
+	expect((await tool(token, "remove_todo_list_member", { list_id: listId, user_id: 999999 })).body.result.isError).toBe(true)
+	for (const { name, args } of [
+		{ name: "get_todo_list", args: { list_id: 999999 } },
+		{ name: "rename_todo_list", args: { list_id: 999999, name: "No" } },
+		{ name: "delete_todo_list", args: { list_id: 999999 } },
+		{ name: "list_todo_list_members", args: { list_id: 999999 } },
+		{ name: "get_todo", args: { todo_id: 999999 } },
+		{ name: "update_todo", args: { todo_id: 999999, changes: { title: "No" } } },
+		{ name: "delete_todo", args: { todo_id: 999999 } },
+	]) expect((await tool(token, name, args)).body.result.isError).toBe(true)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_lists").get())).toEqual({ count: 2 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todos").get())).toEqual({ count: 1 })
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ?").get(listId))).toEqual({ count: 2 })
+}, 30000)
+
+test("todo MCP write-only grants hide unread data and concurrent membership changes stay safe", async () => {
+	server = await TestServer.start()
+	const owner = await connect("todos:read todos:write")
+	const ownerId = (await tool(owner.access_token, "get_account")).body.result.structuredContent.user.id
+	const listId = (await tool(owner.access_token, "create_todo_list", { name: "Secret List" })).body.result.structuredContent.id
+	const todo = (await tool(owner.access_token, "create_todo", { list_id: listId, title: "Secret title", notes: "Secret notes", due_at: "2026-12-25T10:00:00Z", status: "done", completed_at: "2026-12-20T07:00:00Z" })).body.result.structuredContent
+	const users: Record<string, { id: number; cookie: string }> = {}
+	for (const username of ["guest", "editor2", "bob", "charlie"]) {
+		const created = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: username, username, password: `${username}-password` } })
+		expect(created.response.status).toBe(201)
+		const login = await server.call("/api/auth/login", { method: "POST", body: { username, password: `${username}-password` } })
+		users[username] = { id: created.body.id, cookie: login.response.headers.get("set-cookie")!.split(";")[0]! }
+	}
+	await tool(owner.access_token, "share_todo_list", { list_id: listId, username: "guest", role: "viewer" })
+	await tool(owner.access_token, "share_todo_list", { list_id: listId, username: "editor2", role: "editor" })
+	const guestWriteOnly = await connect("todos:write", users.guest!.cookie)
+	const editorWriteOnly = await connect("todos:write", users.editor2!.cookie)
+	for (const token of [guestWriteOnly.access_token, editorWriteOnly.access_token]) {
+		for (const [name, args] of [
+			["list_todo_lists", {}],
+			["get_todo_list", { list_id: listId }],
+			["list_todos", {}],
+			["get_todo", { todo_id: todo.id }],
+			["list_todo_list_members", { list_id: listId }],
+		] as const) {
+			const denied = await tool(token, name, args)
+			expect(denied.response.status).toBe(403)
+			expect(denied.body).toEqual({ error: "insufficient_scope", scope: "todos:read" })
+		}
+	}
+	const hidden = (await tool(guestWriteOnly.access_token, "set_todo_list_visibility", { list_id: listId, hidden: true })).body.result.structuredContent
+	expect(hidden).toEqual({ id: listId, role: "viewer", hidden: true })
+	const renamed = (await tool(editorWriteOnly.access_token, "rename_todo_list", { list_id: listId, name: "Renamed Secret" })).body.result.structuredContent
+	expect(renamed).toMatchObject({ id: listId, name: "Renamed Secret" })
+	expect("members" in renamed).toBe(false)
+	const repeatedDone = (await tool(editorWriteOnly.access_token, "update_todo", { todo_id: todo.id, changes: { status: "done" } })).body.result.structuredContent
+	expect(Object.keys(repeatedDone).sort()).toEqual(["id", "status", "updated_at"])
+	expect(repeatedDone).toMatchObject({ id: todo.id, status: "done" })
+	const openTodo = (await tool(owner.access_token, "create_todo", { list_id: listId, title: "Open secret", status: "open" })).body.result.structuredContent
+	const alreadyOpenTodo = (await tool(owner.access_token, "create_todo", { list_id: listId, title: "Already open", status: "open" })).body.result.structuredContent
+	const transitionedDone = (await tool(editorWriteOnly.access_token, "update_todo", { todo_id: openTodo.id, changes: { status: "done" } })).body.result.structuredContent
+	expect(Object.keys(transitionedDone).sort()).toEqual(["id", "status", "updated_at"])
+	expect(transitionedDone).toMatchObject({ id: openTodo.id, status: "done" })
+	for (const id of [openTodo.id, alreadyOpenTodo.id]) {
+		const reopenedWriteOnly = (await tool(editorWriteOnly.access_token, "update_todo", { todo_id: id, changes: { status: "open" } })).body.result.structuredContent
+		expect(Object.keys(reopenedWriteOnly).sort()).toEqual(["id", "status", "updated_at"])
+		expect(reopenedWriteOnly).toMatchObject({ id, status: "open" })
+	}
+	const explicitWriteOnly = (await tool(editorWriteOnly.access_token, "update_todo", { todo_id: openTodo.id, changes: { status: "done", completed_at: "2026-12-20T09:00:00Z" } })).body.result.structuredContent
+	expect(explicitWriteOnly).toMatchObject({ id: openTodo.id, status: "done", completed_at: "2026-12-20T09:00:00Z" })
+	const archived = (await tool(editorWriteOnly.access_token, "update_todo", { todo_id: todo.id, changes: { status: "archived" } })).body.result.structuredContent
+	expect(Object.keys(archived).sort()).toEqual(["id", "status", "updated_at"])
+	expect(archived).toMatchObject({ id: todo.id, status: "archived" })
+	const sharedBob = (await tool(editorWriteOnly.access_token, "share_todo_list", { list_id: listId, username: "bob", role: "viewer" })).body.result.structuredContent
+	expect(sharedBob).toEqual({ list_id: listId, user_id: users.bob!.id, role: "viewer" })
+	const promotedBob = (await tool(editorWriteOnly.access_token, "set_todo_list_member_role", { list_id: listId, user_id: users.bob!.id, role: "editor" })).body.result.structuredContent
+	expect(promotedBob).toEqual({ list_id: listId, user_id: users.bob!.id, role: "editor" })
+	expect((await tool(owner.access_token, "get_todo", { todo_id: todo.id })).body.result.structuredContent).toMatchObject({ title: "Secret title", notes: "Secret notes", due_at: "2026-12-25T10:00:00Z", status: "archived", completed_at: "2026-12-20T07:00:00Z" })
+	const concurrentShares = await Promise.all([
+		tool(owner.access_token, "share_todo_list", { list_id: listId, username: "charlie", role: "viewer" }),
+		tool(owner.access_token, "share_todo_list", { list_id: listId, username: "charlie", role: "viewer" }),
+	])
+	expect(concurrentShares.filter(result => result.body.result.isError !== true)).toHaveLength(1)
+	expect(concurrentShares.find(result => result.body.result.isError === true)!.body.result.content[0].text).toBe("User already has access")
+	const demoteListId = (await tool(owner.access_token, "create_todo_list", { name: "Mutual Demote" })).body.result.structuredContent.id
+	await tool(owner.access_token, "share_todo_list", { list_id: demoteListId, username: "editor2", role: "editor" })
+	const mutualDemote = await Promise.all([
+		tool(owner.access_token, "set_todo_list_member_role", { list_id: demoteListId, user_id: users.editor2!.id, role: "viewer" }),
+		tool(editorWriteOnly.access_token, "set_todo_list_member_role", { list_id: demoteListId, user_id: ownerId, role: "viewer" }),
+	])
+	expect(mutualDemote.filter(result => result.body.result.isError !== true)).toHaveLength(1)
+	expect(mutualDemote.filter(result => result.body.result.isError === true)).toHaveLength(1)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ? AND role = 2").get(demoteListId))).toEqual({ count: 1 })
+	const removeListId = (await tool(owner.access_token, "create_todo_list", { name: "Mutual Remove" })).body.result.structuredContent.id
+	await tool(owner.access_token, "share_todo_list", { list_id: removeListId, username: "editor2", role: "editor" })
+	const mutualRemove = await Promise.all([
+		tool(owner.access_token, "remove_todo_list_member", { list_id: removeListId, user_id: users.editor2!.id }),
+		tool(editorWriteOnly.access_token, "remove_todo_list_member", { list_id: removeListId, user_id: ownerId }),
+	])
+	expect(mutualRemove.filter(result => result.body.result.isError !== true)).toHaveLength(1)
+	expect(mutualRemove.filter(result => result.body.result.isError === true)).toHaveLength(1)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ? AND role = 2").get(removeListId))).toEqual({ count: 1 })
+	const mixedListId = (await tool(owner.access_token, "create_todo_list", { name: "Mixed Remove" })).body.result.structuredContent.id
+	await tool(owner.access_token, "share_todo_list", { list_id: mixedListId, username: "editor2", role: "editor" })
+	const [restRemove, mcpRemove] = await Promise.all([
+		server.call(`/api/todo-lists/${mixedListId}/members/${users.editor2!.id}`, { method: "DELETE" }),
+		tool(editorWriteOnly.access_token, "remove_todo_list_member", { list_id: mixedListId, user_id: ownerId }),
+	])
+	const restOk = restRemove.response.status === 204
+	const mcpOk = mcpRemove.body.result.isError !== true
+	expect(Number(restOk) + Number(mcpOk)).toBe(1)
+	if (!restOk) expect([403, 404, 409]).toContain(restRemove.response.status)
+	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ? AND role = 2").get(mixedListId))).toEqual({ count: 1 })
+}, 30000)

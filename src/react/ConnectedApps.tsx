@@ -13,12 +13,15 @@ const available: { value: string; label: string }[] = [
 	{ value: "inventory:write", label: "Manage inventory" },
 	{ value: "shopping_lists:read", label: "View shopping lists" },
 	{ value: "shopping_lists:write", label: "Manage shopping lists" },
+	{ value: "todos:read", label: "View todos" },
+	{ value: "todos:write", label: "Manage todos" },
 ]
 const permissionGroups = [
 	{ key: "receipts", label: "Receipts" },
 	{ key: "products", label: "Products" },
 	{ key: "inventory", label: "Inventory" },
 	{ key: "shopping_lists", label: "Shopping lists" },
+	{ key: "todos", label: "Todos" },
 ]
 
 export const ConnectedApps = () => {

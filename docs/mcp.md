@@ -5,7 +5,9 @@ login and receipt management: product/group lookup, standalone product creation
 with `create_product`, receipt creation with multiple lines and an image, editing
 and deleting receipts/lines, and viewing or replacing receipt images. Inventory tools find, add, edit, consume and delete inventory items
 and organize them in containers. Shopping list tools list accessible lists and items, add and edit
-items, remove or restore items, create or rename lists, and manage sharing.
+items, remove or restore items, create or rename lists, and manage sharing. Todo
+tools manage private and shared todo lists, todos, statuses, personal visibility
+and sharing.
 
 Apply migrations (`bun run prisma:migrate:deploy`) and restart the source server.
 Release binaries embed the migration, and the release installer applies it.
@@ -35,14 +37,14 @@ access, refresh tokens, and pending upload links. Normal browser logout ends the
 browser session; connected apps stay connected until revoked or expired.
 
 Permissions are `receipts:read`, `receipts:write`, `products:read`,
-`products:write`, `inventory:read`, `inventory:write`, `shopping_lists:read`, and
-`shopping_lists:write`. `products:write` allows creating products directly with
+`products:write`, `inventory:read`, `inventory:write`, `shopping_lists:read`,
+`shopping_lists:write`, `todos:read`, and `todos:write`. `products:write` allows creating products directly with
 `create_product` or inline via `new_product` in `create_receipt` and
 `add_receipt_lines`; importing lines that use existing product IDs needs no
 product-write permission. Receipts, products and inventory retain
-Pupler's existing shared access model across users. Shopping lists are visible
-only to their members; viewers can read, while editors can change lists, items,
-and sharing. Existing MCP connections can either edit permissions on
+Pupler's existing shared access model across users. Shopping lists and todo lists
+are visible only to their members; viewers can read, while editors can change
+lists, items or todos, and sharing. Existing MCP connections can either edit permissions on
 `/mcp/connections` or reconnect to update scopes.
 
 For example, ask Codex: **“Import this receipt photo into Pupler with every line,
@@ -147,5 +149,32 @@ Reading requires `inventory:read`; changes require `inventory:write`.
 smaller `quantity` is given. Deleting a container keeps its items and child
 containers, which become unassigned or top-level. Container moves that would
 create a cycle are rejected. Timestamps use ISO 8601 with an offset.
+
+## Todo tools
+
+- Lists: `list_todo_lists`, `get_todo_list`, `create_todo_list`,
+  `rename_todo_list`, `set_todo_list_visibility`, `delete_todo_list`.
+- Todos: `list_todos`, `get_todo`, `create_todo`, `update_todo`, `delete_todo`.
+- Sharing: `list_todo_list_members`, `share_todo_list`,
+  `set_todo_list_member_role`, `remove_todo_list_member`.
+
+Reading requires `todos:read` and membership in the list. Changes require
+`todos:write` and the `editor` role for an existing list, except
+`set_todo_list_visibility`, which allows viewers and editors to hide or show a
+list for themselves only without affecting other members or todos. Todo statuses
+use readable strings (`open`, `done`, `archived`) and member roles use `viewer`
+or `editor`. `list_todos` returns open todos across all accessible lists by
+default; pass `list_id` to scope to one list, `status` (`open`, `done`,
+`archived`, or `all`) to include other statuses, `query` to match titles, and
+`due_after` / `due_before` (ISO 8601 with an offset) to filter by due date.
+`create_todo` accepts an optional `completed_at`. Setting `status` to `done` on
+a todo that is not already done sets `completed_at` automatically unless
+provided (repeating `status: "done"` preserves an existing `completed_at` unless
+overridden), setting `status` to `open` clears `completed_at` unless provided,
+and archiving preserves `completed_at`. Write-only grants (`todos:write` without
+`todos:read`) return minimal acknowledgements instead of existing todo details
+or member lists. Prefer archiving with `update_todo` over `delete_todo` when
+history should be kept; `delete_todo_list` permanently deletes the list and its
+todos.
 
 Security and integration test coverage is described in [Testing](testing.md).

@@ -13,6 +13,7 @@ import { amount, appendLines, createReceipt, createReceiptSchema, idSchema, line
 import { imageTypes, prepareUpload, replaceImage, uploadedImage } from "./uploads"
 import { registerShoppingListTools } from "./shopping-lists"
 import { registerInventoryTools } from "./inventory"
+import { registerTodoTools } from "./todos"
 import { bodyOf, collectionRequest, requestFor } from "./requests"
 
 const toolsScopes = new Map<string, Scope>()
@@ -21,7 +22,7 @@ const createProductSchema = z.object({ ...productSchema.shape, ingredient_id: id
 const insufficientScope = (origin: string, scope: Scope) => `Bearer error="insufficient_scope", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`
 
 const createServer = (identity: McpIdentity, origin: string) => {
-	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, products, inventory and shopping lists. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up." })
+	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, products, inventory, shopping lists and todos. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up. Todo lists are private to their members; viewers can read, editors can manage todos and sharing, and members can hide or show lists for themselves using set_todo_list_visibility. Prefer archiving todos with update_todo instead of deleting them when history should be kept." })
 	const register = <S extends z.ZodType>(name: string, description: string, scope: Scope | null, schema: S, handler: (args: z.output<S>) => Promise<unknown>, image = false, destructive = false) => {
 		if (scope) toolsScopes.set(name, scope)
 		server.registerTool(name, { description, inputSchema: schema as z.ZodType, annotations: { readOnlyHint: /^(get_|list_|search_)/.test(name), destructiveHint: destructive, openWorldHint: false }, _meta: { securitySchemes: [{ type: "oauth2", scopes: scope ? [scope] : [] }] } }, async args => {
@@ -71,6 +72,7 @@ const createServer = (identity: McpIdentity, origin: string) => {
 	register("remove_receipt_image", "Remove the saved receipt image while keeping its header and lines.", "receipts:write", z.object({ receipt_id: idSchema }).strict(), async ({ receipt_id }) => bodyOf(await receiptPictureRoute(requestFor(receipt_id, "DELETE"))), false, true)
 	registerShoppingListTools(register, identity)
 	registerInventoryTools(register)
+	registerTodoTools(register, identity)
 	return server
 }
 

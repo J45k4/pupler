@@ -26,7 +26,7 @@ export const requireTodoListMember = async (database: Database, userId: number, 
 	return member
 }
 
-const listDetail = (id: number) => db.client.todoList.findUnique({ where: { id }, include: { members: { select: memberSelect, orderBy: { user_id: "asc" } } } })
+const listDetail = (id: number, client: Database["client"] = db.client) => client.todoList.findUnique({ where: { id }, include: { members: { select: memberSelect, orderBy: { user_id: "asc" } } } })
 
 export const todoListsCollectionRoute = async (req: Request) => {
 	const user = await requireAuthenticatedUser(req)
@@ -79,8 +79,8 @@ export const todoListDetailRoute = async (req: BunRequest<string>) => {
 export const todoListMembersCollectionRoute = async (req: BunRequest<string>) => {
 	const user = await requireAuthenticatedUser(req)
 	const id = parseIdParam(req.params.id ?? "")
-	await requireTodoListMember(db, user.id, id, true)
 	if (req.method === "GET") {
+		await requireTodoListMember(db, user.id, id, true)
 		const users = await db.client.user.findMany({
 			where: { username: { not: null }, todo_list_members: { none: { todo_list_id: id } } },
 			select: { id: true, name: true, username: true },
@@ -94,32 +94,48 @@ export const todoListMembersCollectionRoute = async (req: BunRequest<string>) =>
 	const username = requireBodyField(body, "username", expectString).trim()
 	const role = requireBodyField(body, "role", parseRole)
 	if (!username) throw new HttpError(400, "Username is required")
-	const recipient = await db.client.user.findUnique({ where: { username }, select: { id: true } })
-	if (!recipient) throw new HttpError(404, "User not found")
-	const where = { todo_list_id_user_id: { todo_list_id: id, user_id: recipient.id } }
-	if (await db.client.todoListMember.findUnique({ where })) throw new HttpError(409, "User already has access")
-	await db.client.todoListMember.create({ data: { todo_list_id: id, user_id: recipient.id, role, created_at: utcNow() } })
-	return json(201, await listDetail(id))
+	const detail = await (db.client as PrismaClient).$transaction(async tx => {
+		await requireTodoListMember({ ...db, client: tx }, user.id, id, true)
+		const recipient = await tx.user.findUnique({ where: { username }, select: { id: true } })
+		if (!recipient) throw new HttpError(404, "User not found")
+		const where = { todo_list_id_user_id: { todo_list_id: id, user_id: recipient.id } }
+		if (await tx.todoListMember.findUnique({ where })) throw new HttpError(409, "User already has access")
+		try {
+			await tx.todoListMember.create({ data: { todo_list_id: id, user_id: recipient.id, role, created_at: utcNow() } })
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "P2002") throw new HttpError(409, "User already has access")
+			throw error
+		}
+		return listDetail(id, tx)
+	})
+	return json(201, detail)
 }
 
 export const todoListMemberDetailRoute = async (req: BunRequest<string>) => {
 	const user = await requireAuthenticatedUser(req)
 	const id = parseIdParam(req.params.id ?? "")
 	const memberUserId = parseIdParam(req.params.userId ?? "")
-	await requireTodoListMember(db, user.id, id, true)
-	const where = { todo_list_id_user_id: { todo_list_id: id, user_id: memberUserId } }
-	if (!await db.client.todoListMember.findUnique({ where })) throw new HttpError(404, "Member not found")
-	if (memberUserId === user.id) throw new HttpError(400, "You cannot change your own access")
+	if (req.method !== "PATCH" && req.method !== "DELETE") throw new HttpError(405, "Method not allowed for this route")
+	let role: TodoListRole | undefined
 	if (req.method === "PATCH") {
 		const body = await readJsonObject(req)
 		assertKnownFields(body, ["role"])
-		const role = requireBodyField(body, "role", parseRole)
-		await db.client.todoListMember.update({ where, data: { role } })
-		return json(200, await listDetail(id))
+		role = requireBodyField(body, "role", parseRole)
 	}
-	if (req.method === "DELETE") {
-		await db.client.todoListMember.delete({ where })
-		return empty(204)
-	}
-	throw new HttpError(405, "Method not allowed for this route")
+	const detail = await (db.client as PrismaClient).$transaction(async tx => {
+		await requireTodoListMember({ ...db, client: tx }, user.id, id, true)
+		const where = { todo_list_id_user_id: { todo_list_id: id, user_id: memberUserId } }
+		if (!await tx.todoListMember.findUnique({ where })) throw new HttpError(404, "Member not found")
+		if (memberUserId === user.id) throw new HttpError(400, "You cannot change your own access")
+		if (req.method === "PATCH") {
+			await tx.todoListMember.update({ where, data: { role: role! } })
+			if (role !== TodoListRole.Editor && await tx.todoListMember.count({ where: { todo_list_id: id, role: TodoListRole.Editor } }) < 1) throw new HttpError(409, "Todo list must keep at least one editor")
+			return listDetail(id, tx)
+		}
+		await tx.todoListMember.delete({ where })
+		if (await tx.todoListMember.count({ where: { todo_list_id: id, role: TodoListRole.Editor } }) < 1) throw new HttpError(409, "Todo list must keep at least one editor")
+		return null
+	})
+	if (req.method === "PATCH") return json(200, detail)
+	return empty(204)
 }
