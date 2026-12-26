@@ -4,7 +4,7 @@ import type { BunRequest } from "bun"
 import { z } from "zod"
 import { db } from "../db"
 import { HttpError } from "../api/core"
-import { browserUser, expires, hash, oauthOrigin, readLimited, scopes, secret, sessionHash, transaction, trustedOrigin } from "./core"
+import { browserUser, effectiveScope, expires, hash, oauthOrigin, readLimited, scopes, secret, sessionHash, transaction, trustedOrigin } from "./core"
 import { consentPage } from "./pages"
 import type { Prisma } from "../generated/prisma/client"
 
@@ -40,10 +40,12 @@ const form = async (req: Request) => {
 	for (const key of new Set(params.keys())) if (key !== "scope" && params.getAll(key).length > 1) throw new OAuthError("invalid_request", "Duplicate parameter")
 	return params
 }
-const validScope = (input: string) => {
+const validScope = (input: string, isAdmin = true) => {
 	const requested = [...new Set(input.split(" ").filter(Boolean))]
 	if (!requested.length || requested.some(scope => !Object.hasOwn(scopes, scope))) throw new OAuthError("invalid_scope", "Unsupported permissions")
-	return requested.join(" ")
+	const scope = requested.join(" ")
+	if (scope !== effectiveScope(scope, isAdmin)) throw new OAuthError("invalid_scope", "Only administrators can grant access to other users' time")
+	return scope
 }
 const callback = (authorization: { redirect_uri: string; state: string }, values: Record<string, string>, issuer: string) => {
 	const url = new URL(authorization.redirect_uri)
@@ -83,7 +85,7 @@ const authorize = async (req: Request) => {
 			return callback(pending, { error: "access_denied" }, origin)
 		}
 		if (params.get("decision") !== "allow") throw new OAuthError("invalid_request", "Choose Allow or Cancel")
-		const scope = validScope(params.getAll("scope").join(" "))
+		const scope = validScope(params.getAll("scope").join(" "), user.is_admin)
 		if (scope.split(" ").some(value => !pending.scope.split(" ").includes(value))) throw new OAuthError("invalid_scope", "Permission was not requested")
 		const code = secret()
 		await transaction(async tx => {
@@ -113,20 +115,22 @@ const authorize = async (req: Request) => {
 	if (!pending || pending.consumed || pending.code_hash || pending.expires_at <= new Date().toISOString()) throw new OAuthError("invalid_request", "This connection request has expired. Start again from your app.")
 	const user = await browserUser(req)
 	if (!user) return redirect(`/login?redirect=${encodeURIComponent(`/oauth/authorize?request=${id}`)}`)
+	const scope = effectiveScope(pending.scope, user.is_admin)
+	if (!scope) throw new OAuthError("invalid_scope", "Only administrators can grant these permissions")
 	const client = await db.client.oAuthClient.findUniqueOrThrow({ where: { id: pending.client_id } })
 	const csrf = secret()
 	await db.client.oAuthAuthorization.update({ where: { id }, data: { user_id: user.id, session_hash: sessionHash(req), csrf_hash: hash(csrf) } })
-	return consentPage({ id, csrf, name: client.name, user: user.name, redirect: pending.redirect_uri, scope: pending.scope })
+	return consentPage({ id, csrf, name: client.name, user: user.name, redirect: pending.redirect_uri, scope })
 }
 
-const issueTokens = async (tx: Prisma.TransactionClient, grant: { id: string; scope: string }, refreshExpiry = expires(60 * 60 * 24 * 30)) => {
+const issueTokens = async (tx: Prisma.TransactionClient, grant: { id: string; scope: string; user: { is_admin: boolean } }, refreshExpiry = expires(60 * 60 * 24 * 30)) => {
 	const access = `pmcp_${secret()}`
 	const refresh = `prfr_${secret()}`
 	await tx.oAuthToken.createMany({ data: [
 		{ hash: hash(access), grant_id: grant.id, kind: "access", expires_at: expires(900) },
 		{ hash: hash(refresh), grant_id: grant.id, kind: "refresh", expires_at: refreshExpiry },
 	] })
-	return { access_token: access, token_type: "Bearer", expires_in: 900, refresh_token: refresh, scope: grant.scope }
+	return { access_token: access, token_type: "Bearer", expires_in: 900, refresh_token: refresh, scope: effectiveScope(grant.scope, grant.user.is_admin) }
 }
 
 const token = async (req: Request) => {
@@ -139,7 +143,7 @@ const token = async (req: Request) => {
 			const code = await tx.oAuthAuthorization.findUnique({ where: { code_hash: hash(params.get("code") ?? "") } })
 			const verifier = params.get("code_verifier") ?? ""
 			if (!code || code.consumed || !code.grant_id || code.expires_at <= new Date().toISOString() || code.client_id !== params.get("client_id") || code.redirect_uri !== params.get("redirect_uri") || code.resource !== params.get("resource") || code.resource !== `${oauthOrigin(req)}/mcp` || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || createHash("sha256").update(verifier).digest("base64url") !== code.challenge) throw invalid()
-			const grant = await tx.oAuthGrant.findUnique({ where: { id: code.grant_id } })
+			const grant = await tx.oAuthGrant.findUnique({ where: { id: code.grant_id }, include: { user: { select: { is_admin: true } } } })
 			if (!grant || grant.revoked_at) throw invalid()
 			const changed = await tx.oAuthAuthorization.updateMany({ where: { id: code.id, consumed: false }, data: { consumed: true } })
 			if (!changed.count) throw invalid()
@@ -149,14 +153,14 @@ const token = async (req: Request) => {
 	}
 	if (params.get("grant_type") === "refresh_token") {
 		const result = await transaction(async tx => {
-			const record = await tx.oAuthToken.findUnique({ where: { hash: hash(params.get("refresh_token") ?? "") }, include: { grant: true } })
+			const record = await tx.oAuthToken.findUnique({ where: { hash: hash(params.get("refresh_token") ?? "") }, include: { grant: { include: { user: { select: { is_admin: true } } } } } })
 			if (!record || record.kind !== "refresh" || record.grant.revoked_at || record.expires_at <= new Date().toISOString() || record.grant.client_id !== params.get("client_id") || record.grant.resource !== `${oauthOrigin(req)}/mcp` || (params.has("resource") && params.get("resource") !== record.grant.resource)) throw invalid()
 			if (record.used_at) {
 				await tx.oAuthGrant.update({ where: { id: record.grant_id }, data: { revoked_at: new Date().toISOString() } })
 				return null
 			}
 			if (params.has("scope")) {
-				const granted = new Set(record.grant.scope.split(" "))
+				const granted = new Set(effectiveScope(record.grant.scope, record.grant.user.is_admin).split(" "))
 				if (validScope(params.getAll("scope").join(" ")).split(" ").some(value => !granted.has(value))) throw new OAuthError("invalid_scope", "Reconnect to change permissions")
 			}
 			const changed = await tx.oAuthToken.updateMany({ where: { hash: record.hash, used_at: null }, data: { used_at: new Date().toISOString() } })
@@ -180,13 +184,16 @@ const revoke = async (req: Request) => {
 export const connectionsRoute = async (req: BunRequest<string>) => {
 	const user = await browserUser(req)
 	if (!user) throw new HttpError(401, "Sign in to manage connected apps")
-	if (req.method === "GET" && !req.params?.id) return reply(await db.client.oAuthGrant.findMany({ where: { user_id: user.id, revoked_at: null }, select: { id: true, scope: true, created_at: true, last_used_at: true, client: { select: { name: true } } }, orderBy: { created_at: "desc" } }))
+	if (req.method === "GET" && !req.params?.id) {
+		const grants = await db.client.oAuthGrant.findMany({ where: { user_id: user.id, revoked_at: null }, select: { id: true, scope: true, created_at: true, last_used_at: true, client: { select: { name: true } } }, orderBy: { created_at: "desc" } })
+		return reply(grants.map(grant => ({ ...grant, scope: effectiveScope(grant.scope, user.is_admin) })))
+	}
 	if ((req.method === "PATCH" || req.method === "PUT") && req.params?.id) {
 		const body = await req.json().catch(() => null) as { scope?: unknown } | null
 		if (!body || typeof body.scope !== "string") throw new HttpError(400, "Provide permissions as a space-separated scope string")
 		let scope: string
 		try {
-			scope = validScope(body.scope)
+			scope = validScope(body.scope, user.is_admin)
 		} catch (error) {
 			throw new HttpError(400, error instanceof Error ? error.message : "Unsupported permissions")
 		}

@@ -7,7 +7,8 @@ and deleting receipts/lines, and viewing or replacing receipt images. Inventory 
 and organize them in containers. Shopping list tools list accessible lists and items, add and edit
 items, remove or restore items, create or rename lists, and manage sharing. Todo
 tools manage private and shared todo lists, todos, statuses, personal visibility
-and sharing.
+and sharing. [Time tracking](#time-tracking-projects-and-clients) covers timers,
+time entries, shortcuts, reports, projects and clients.
 
 Apply migrations (`bun run prisma:migrate:deploy`) and restart the source server.
 Release binaries embed the migration, and the release installer applies it.
@@ -38,7 +39,10 @@ browser session; connected apps stay connected until revoked or expired.
 
 Permissions are `receipts:read`, `receipts:write`, `products:read`,
 `products:write`, `inventory:read`, `inventory:write`, `shopping_lists:read`,
-`shopping_lists:write`, `todos:read`, and `todos:write`. `products:write` allows creating products directly with
+`shopping_lists:write`, `todos:read`, `todos:write`, `time:read`, `time:write`,
+`projects:read`, `projects:write`, `clients:read`, and `clients:write`.
+Administrators can also grant `time:read_all` and `time:write_all`.
+`products:write` allows creating products directly with
 `create_product` or inline via `new_product` in `create_receipt` and
 `add_receipt_lines`; importing lines that use existing product IDs needs no
 product-write permission. Receipts, products and inventory retain
@@ -176,5 +180,133 @@ and archiving preserves `completed_at`. Write-only grants (`todos:write` without
 or member lists. Prefer archiving with `update_todo` over `delete_todo` when
 history should be kept; `delete_todo_list` permanently deletes the list and its
 todos.
+
+## Time tracking, projects and clients
+
+Existing connections keep their permissions. Edit them on **MCP** at
+`/mcp/connections` or reconnect. Use `get_account` to check the current grant.
+Read and write permissions are independent. An app with only write access gets
+an acknowledgement or IDs without the existing record details.
+
+| Area | Read tools | Write tools |
+| --- | --- | --- |
+| Timers | `get_running_timer` | `start_timer`, `stop_timer`, `switch_timer`, `restart_timer` |
+| Entries | `list_time_entries`, `get_time_entry` | `create_time_entry`, `update_time_entry`, `delete_time_entry`, `split_time_entry`, `merge_time_entries`, `bulk_update_time_entries` |
+| Shortcuts | `list_time_quick_actions`, `suggest_time_descriptions` | `star_time_quick_action`, `unstar_time_quick_action` |
+| Reports | `get_time_report`, `get_daily_time_report`, `compare_time_periods`, `find_time_gaps`, `find_time_overlaps` | — |
+| Projects | `list_projects`, `get_project`, `preview_project_merge` | `create_project`, `update_project`, `archive_project`, `restore_project`, `merge_projects`, `delete_project` |
+| Clients | `list_clients`, `get_client` | `create_client`, `update_client`, `archive_client`, `restore_client`, `merge_clients`, `delete_client` |
+
+Time tools use `time:read` or `time:write` and default to the connected user,
+even for administrators. For another user's entries, pass their `user_id`.
+Use `user_id: null` for unassigned entries. These requests require the matching
+administrator permission, `time:read_all` or `time:write_all`. Each includes
+its personal equivalent. Both are opt-in. Entry lists, totals, daily reports and
+comparisons accept `all_users: true` with `time:read_all` instead of `user_id`.
+Gaps and overlaps always refer to one user. Stars are personal.
+
+Projects and clients are shared. Each uses its own `:read` and `:write` scopes.
+Grant the corresponding read permissions for project and client names in
+reports. `get_project` includes personal usage with `time:read`. `get_client`
+includes its projects with `projects:read`.
+
+### Tracking and correcting time
+
+1. Search `list_clients` and `list_projects` with `query` before creating anything.
+   Filter projects by `client_id` when names overlap. Use the ID from the result.
+2. Check `get_running_timer`. When idle, call `start_timer` with optional
+   `project_id`, `description` and `started_at`. `restart_timer` copies a
+   finished `entry_id` into a new timer when idle.
+3. Use `stop_timer` to save the running timer, or `switch_timer` to stop it
+   and start another in one transaction. Supply the running `entry_id` to guard
+   against a concurrent switch. A timer needs a project before it can finish.
+   Supply the missing `project_id` on stop or `previous_project_id` on switch.
+   The new timer's `started_at` is also the old timer's end.
+
+Use ISO timestamps with a UTC offset or `Z`. For example, to log 90 minutes
+of completed work, call `create_time_entry` with the following arguments.
+
+```json
+{
+  "project_id": 42,
+  "description": "Review",
+  "started_at": "2026-03-16T09:00:00+02:00",
+  "duration_seconds": 5400
+}
+```
+
+- Supply `ended_at` or `duration_seconds`. Edits use `entry_id` and `changes`.
+  Set `description` to `null` to clear it. Pass the last `updated_at` as
+  `expected_updated_at` on edits, deletes, splits, stops and switches to reject
+  stale changes. Deleting a running timer discards it.
+- `bulk_update_time_entries` accepts up to 100 distinct entries for one user.
+  Pass `entry_ids` and shared `changes`, or `updates` containing `entry_id`,
+  `changes` and optional `expected_updated_at` for each. The whole batch succeeds
+  or rolls back.
+- `split_time_entry` takes a `split_at` inside a completed entry. The first
+  part keeps the ID. `merge_time_entries` combines 2–100 touching or overlapping
+  completed entries for one project and owner. Supply a shared `description` if
+  the originals differ. Clockify-linked entries cannot be split or combined.
+- Star or unstar a shortcut with `project_id` (nullable) and `description`.
+  Frequent combinations can still appear after unstarring. Filter description
+  suggestions with `project_id` and optional `query`.
+
+### Finding entries and reporting
+
+`list_time_entries` filters by description `query`, `running`, `project_id`,
+`client_id` and overlapping time range. It returns entire matching entries
+and defaults to all dates. Supply just `from` or `to` for an open-ended search.
+Reports clip entries to the requested interval and count running work through
+the current instant. Overlapping entries each contribute their own duration.
+Use `find_time_overlaps` to identify pairs and `find_time_gaps` for uncovered
+intervals including the edges. Set `min_seconds` to ignore short intervals.
+
+Use `timezone` (IANA name, default `UTC`) for calendar dates. `from` is
+inclusive and `to` exclusive. A date like `2026-03-16` means local midnight.
+Ranges include `today`, `yesterday`, `this_week`, `last_week`, `last_14_days`,
+`last_30_days`, `this_month`, `last_month`, `this_year`, `last_year`, `all` and
+`custom`. Weeks start on Monday. Reports default to today so far, daily reports
+to this week. A custom report requires `from` and defaults `to` to now.
+Daily averages use complete local days only.
+
+For example, compare two weeks with `compare_time_periods` using the following
+arguments. The difference is current minus previous. Percentage change is
+`null` when the previous total is zero.
+
+```json
+{
+  "timezone": "Europe/Helsinki",
+  "current": { "from": "2026-03-23", "to": "2026-03-30" },
+  "previous": { "from": "2026-03-16", "to": "2026-03-23" }
+}
+```
+
+Entry, client and project lists use `limit` (default 30, maximum 100). Pass
+`next_before_id` as `before_id` for the next page. Daily reports include empty
+days and return up to 31 days per page. Pass `next_cursor` as `cursor`.
+Shortcuts, gaps and overlaps use `next_offset` as `offset`.
+For large histories, filter by project, client or date. A report query covers
+up to 2,000 project groups across its time windows. Gap and overlap scans cover
+up to 50,000 entries at a time.
+
+### Managing shared projects and clients
+
+Lists default to active records. Set `status` to `archived` or `all` to include
+archived records. Create with `name` and optional `color` (`#RRGGBB`). Update
+with `client_id` or `project_id` and a `changes` object. Set the project's
+`changes.client_id` to `null` to detach it.
+
+- Use `source_id` and `target_id` for merges. The target must be active. A merge
+  archives the source by default. Use `archive_source: false` to leave it in
+  place or `delete_source: true` to remove it. Failed merges roll back.
+- `merge_clients` moves all projects and requires `clients:write` and
+  `projects:write`. Archiving a client alone leaves its projects unchanged.
+- `preview_project_merge` requires `projects:read` and `time:read`. Check
+  `includes_all_users` before interpreting the counts. `merge_projects` moves
+  all entries, including running timers. It requires `projects:write` and
+  `time:write`, with `time:write_all` required for other or unassigned owners.
+- Prefer archiving to preserve history. Recorded time, shortcuts and import links
+  block project deletion. Linked projects and scheduled or active imports block
+  client deletion.
 
 Security and integration test coverage is described in [Testing](testing.md).

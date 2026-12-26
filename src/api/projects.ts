@@ -1,6 +1,7 @@
 import type { BunRequest } from "bun"
 
 import { db } from "../db"
+import type { Prisma } from "../generated/prisma/client"
 import {
 	assertKnownFields,
 	empty,
@@ -95,7 +96,7 @@ const parseOptionalProjectColor = (body: JsonObject, field = "color") => {
 	return parseProjectColor(rawColor)
 }
 
-const defaultProjectColor = (name: string) => {
+export const defaultProjectColor = (name: string) => {
 	const total = [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0)
 	return DEFAULT_PROJECT_COLORS[total % DEFAULT_PROJECT_COLORS.length]!
 }
@@ -255,65 +256,66 @@ export const projectMergeRoute = async (req: BunRequest<string>) => {
 		throw new HttpError(400, "Cannot merge a project into itself")
 	}
 
-	const result = await db.client.$transaction(async (tx) => {
-		const [target, source] = await Promise.all([
-			tx.project.findUnique({
-				where: { id: targetId },
-				include: PROJECT_INCLUDE,
-			}),
-			tx.project.findUnique({
-				where: { id: sourceId },
-				include: PROJECT_INCLUDE,
-			}),
-		])
-		if (!target || !source) {
-			throw new HttpError(404, "Resource not found")
-		}
+	const result = await db.client.$transaction(tx => mergeProjects(tx, targetId, sourceId, archiveSource, deleteSource))
+	return json(200, result)
+}
 
-		const now = utcNow()
-		const moved = await tx.timeEntry.updateMany({
-			where: { project_id: sourceId },
-			data: {
-				project_id: targetId,
-				updated_at: now,
-			},
-		})
-
-		const updatedTarget = await tx.project.update({
+export const mergeProjects = async (tx: Prisma.TransactionClient, targetId: number, sourceId: number, archiveSource: boolean, deleteSource: boolean) => {
+	const [target, source] = await Promise.all([
+		tx.project.findUnique({
 			where: { id: targetId },
-			data: { updated_at: now },
 			include: PROJECT_INCLUDE,
-		})
+		}),
+		tx.project.findUnique({
+			where: { id: sourceId },
+			include: PROJECT_INCLUDE,
+		}),
+	])
+	if (!target || !source) {
+		throw new HttpError(404, "Resource not found")
+	}
 
-		let updatedSource = source
-		if (deleteSource) {
-			await tx.project.delete({ where: { id: sourceId } })
-			updatedSource = {
-				...source,
-				archived_at: source.archived_at ?? now,
-				updated_at: now,
-			}
-		} else if (archiveSource) {
-			updatedSource = await tx.project.update({
-				where: { id: sourceId },
-				data: {
-					archived_at: source.archived_at ?? now,
-					updated_at: now,
-				},
-				include: PROJECT_INCLUDE,
-			})
-		}
-
-		return {
-			target: updatedTarget,
-			source: updatedSource,
-			moved_time_entry_count: moved.count,
-			source_deleted: deleteSource,
-			source_archived: !deleteSource && archiveSource,
-		}
+	const now = utcNow()
+	const moved = await tx.timeEntry.updateMany({
+		where: { project_id: sourceId },
+		data: {
+			project_id: targetId,
+			updated_at: now,
+		},
 	})
 
-	return json(200, result)
+	const updatedTarget = await tx.project.update({
+		where: { id: targetId },
+		data: { updated_at: now },
+		include: PROJECT_INCLUDE,
+	})
+
+	let updatedSource = source
+	if (deleteSource) {
+		await tx.project.delete({ where: { id: sourceId } })
+		updatedSource = {
+			...source,
+			archived_at: source.archived_at ?? now,
+			updated_at: now,
+		}
+	} else if (archiveSource) {
+		updatedSource = await tx.project.update({
+			where: { id: sourceId },
+			data: {
+				archived_at: source.archived_at ?? now,
+				updated_at: now,
+			},
+			include: PROJECT_INCLUDE,
+		})
+	}
+
+	return {
+		target: updatedTarget,
+		source: updatedSource,
+		moved_time_entry_count: moved.count,
+		source_deleted: deleteSource,
+		source_archived: !deleteSource && archiveSource,
+	}
 }
 
 export const projectsCollectionRoute = async (req: Request) => {

@@ -39,7 +39,7 @@ export const isValidTimezone = (timezone: string) => {
 	}
 }
 
-const zonedParts = (date: Date, timezone: string): ZonedDateTimeParts => {
+export const zonedParts = (date: Date, timezone: string): ZonedDateTimeParts => {
 	const values = new Map(
 		formatterForTimezone(timezone)
 			.formatToParts(date)
@@ -56,16 +56,13 @@ const zonedParts = (date: Date, timezone: string): ZonedDateTimeParts => {
 	}
 }
 
-const partsEpoch = (parts: ZonedDateTimeParts) =>
-	Date.UTC(
-		parts.year,
-		parts.month - 1,
-		parts.day,
-		parts.hour,
-		parts.minute,
-		parts.second,
-		parts.millisecond,
-	)
+const partsEpoch = (parts: ZonedDateTimeParts) => {
+	// Date.UTC treats years 0–99 as 1900–1999.
+	const date = new Date(0)
+	date.setUTCFullYear(parts.year, parts.month - 1, parts.day)
+	date.setUTCHours(parts.hour, parts.minute, parts.second, parts.millisecond)
+	return date.getTime()
+}
 
 const timezoneOffsetMilliseconds = (date: Date, timezone: string) => {
 	const instantWithoutMilliseconds = Math.floor(date.getTime() / 1000) * 1000
@@ -86,7 +83,7 @@ const sameZonedParts = (left: ZonedDateTimeParts, right: ZonedDateTimeParts) =>
 	left.second === right.second &&
 	left.millisecond === right.millisecond
 
-const instantForZonedParts = (
+export const instantForZonedParts = (
 	parts: ZonedDateTimeParts,
 	timezone: string,
 	preferredOffset: number,

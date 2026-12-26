@@ -82,7 +82,7 @@ const fetchTimeEntry = (db: Database, id: number) =>
 		include: ENTRY_INCLUDE,
 	})
 
-const assertChronologicalRange = (
+export const assertChronologicalRange = (
 	startedAt: string,
 	endedAt: string | null,
 ) => {
@@ -91,13 +91,13 @@ const assertChronologicalRange = (
 	}
 }
 
-const assertProjectBeforeStop = (projectId: number | null | undefined) => {
+export const assertProjectBeforeStop = (projectId: number | null | undefined) => {
 	if (projectId === null || projectId === undefined) {
 		throw new HttpError(400, "Project is required before stopping timer")
 	}
 }
 
-const normalizeDescription = (value: string | null) => {
+export const normalizeDescription = (value: string | null) => {
 	if (value === null) return null
 	const description = value.trim()
 	return description ? description : null

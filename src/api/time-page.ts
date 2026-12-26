@@ -84,20 +84,55 @@ export const timeQuickActionsRoute = async (req: Request) => {
 	const projectId = requireBodyField(body, "project_id", expectNullableInteger)
 	const description = requireBodyField(body, "description", expectNullableString)?.trim() ?? ""
 	if (projectId !== null && (!Number.isSafeInteger(projectId) || projectId <= 0)) throw new HttpError(400, "Project must be a positive integer")
-	if (req.method === "PUT") {
-		if (projectId !== null && !await database.client.project.findFirst({ where: { id: projectId, archived_at: null }, select: { id: true } })) {
+	await setQuickAction(database.client, user.id, projectId, description, req.method === "PUT")
+	return empty(204)
+}
+
+export const setQuickAction = async (client: Database["client"], userId: number, projectId: number | null, description: string, starred: boolean) => {
+	if (starred) {
+		if (projectId !== null && !await client.project.findFirst({ where: { id: projectId, archived_at: null }, select: { id: true } })) {
 			throw new HttpError(404, "Active project not found")
 		}
-		await database.client.$executeRaw`
+		await client.$executeRaw`
 			INSERT INTO time_quick_actions (user_id, project_id, description)
-			VALUES (${user.id}, ${projectId}, ${description}) ON CONFLICT DO NOTHING
+			VALUES (${userId}, ${projectId}, ${description}) ON CONFLICT DO NOTHING
 		`
 	} else {
-		await database.client.$executeRaw`
-			DELETE FROM time_quick_actions WHERE user_id = ${user.id} AND project_id IS ${projectId} AND description = ${description}
+		await client.$executeRaw`
+			DELETE FROM time_quick_actions WHERE user_id = ${userId} AND project_id IS ${projectId} AND description = ${description}
 		`
 	}
-	return empty(204)
+}
+
+const normalizeUsage = <T extends Omit<UsageRow, "project_id">>(row: T) => ({ ...row, entry_count: Number(row.entry_count), total_seconds: Number(row.total_seconds) })
+
+export const readQuickActions = async (client: Database["client"], userId: number, owner: ReturnType<typeof scope>, now: string, limit = Number.MAX_SAFE_INTEGER, offset = 0) => {
+	const rows = await client.$queryRawUnsafe<QuickActionRow[]>(`
+		WITH starred AS (
+			SELECT a.project_id, a.description, a.id AS star_id
+			FROM time_quick_actions a LEFT JOIN projects p ON p.id = a.project_id
+			WHERE a.user_id = ? AND p.archived_at IS NULL
+		), usage AS (
+			SELECT e.project_id, ${quickActionDescription} AS description, COUNT(*) AS entry_count,
+				SUM(${duration}) AS total_seconds, MAX(e.started_at) AS latest_started_at
+			FROM time_entries e LEFT JOIN projects p ON p.id = e.project_id
+			WHERE p.archived_at IS NULL AND (? = 1 OR e.user_id IS ?)
+			GROUP BY e.project_id, ${quickActionDescription}
+		), actions AS (
+			SELECT s.project_id, s.description, COALESCE(u.entry_count, 0) AS entry_count,
+				COALESCE(u.total_seconds, 0) AS total_seconds, COALESCE(u.latest_started_at, '') AS latest_started_at, s.star_id
+			FROM starred s LEFT JOIN usage u ON u.project_id IS s.project_id AND u.description = s.description
+			UNION ALL
+			SELECT u.*, NULL AS star_id FROM usage u
+			WHERE u.project_id IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM starred s WHERE s.project_id = u.project_id AND s.description = u.description
+			)
+		)
+		SELECT * FROM actions
+		ORDER BY star_id IS NULL, star_id DESC, entry_count DESC, latest_started_at DESC, project_id, description
+		LIMIT MAX(0, MIN(?, MAX(8, (SELECT COUNT(*) FROM starred)) - ?)) OFFSET ?
+	`, userId, now, owner.all, owner.owner, limit, offset, offset)
+	return rows.map(({ star_id, project_id, ...row }) => ({ ...normalizeUsage(row), project_id: project_id === null ? null : Number(project_id), starred: star_id !== null }))
 }
 
 export const fetchTimePage = async (db: Database, user: TimeUser, url: URL, include: object) => {
@@ -109,34 +144,10 @@ export const fetchTimePage = async (db: Database, user: TimeUser, url: URL, incl
 	const total = await db.client.timeEntry.count({ where })
 	const pageOffset = Math.min(offset, Math.max(0, Math.floor((total - 1) / TIME_PAGE_SIZE) * TIME_PAGE_SIZE))
 	const now = new Date().toISOString()
-	const [history, running, quickRows, usageRows, historyYears] = await Promise.all([
+	const [history, running, quickActions, usageRows, historyYears] = await Promise.all([
 		readTimeHistory(db, owner, include, { offset: pageOffset }),
 		db.client.timeEntry.findFirst({ where: { ...owner.where, ended_at: null }, orderBy: [{ started_at: "desc" }, { id: "desc" }], include }),
-		db.client.$queryRawUnsafe<QuickActionRow[]>(`
-			WITH starred AS (
-				SELECT a.project_id, a.description, a.id AS star_id
-				FROM time_quick_actions a LEFT JOIN projects p ON p.id = a.project_id
-				WHERE a.user_id = ? AND p.archived_at IS NULL
-			), usage AS (
-				SELECT e.project_id, ${quickActionDescription} AS description, COUNT(*) AS entry_count,
-					SUM(${duration}) AS total_seconds, MAX(e.started_at) AS latest_started_at
-				FROM time_entries e LEFT JOIN projects p ON p.id = e.project_id
-				WHERE p.archived_at IS NULL AND (? = 1 OR e.user_id IS ?)
-				GROUP BY e.project_id, ${quickActionDescription}
-			), actions AS (
-				SELECT s.project_id, s.description, COALESCE(u.entry_count, 0) AS entry_count,
-					COALESCE(u.total_seconds, 0) AS total_seconds, COALESCE(u.latest_started_at, '') AS latest_started_at, s.star_id
-				FROM starred s LEFT JOIN usage u ON u.project_id IS s.project_id AND u.description = s.description
-				UNION ALL
-				SELECT u.*, NULL AS star_id FROM usage u
-				WHERE u.project_id IS NOT NULL AND NOT EXISTS (
-					SELECT 1 FROM starred s WHERE s.project_id = u.project_id AND s.description = u.description
-				)
-			)
-			SELECT * FROM actions
-			ORDER BY star_id IS NULL, star_id DESC, entry_count DESC, latest_started_at DESC, project_id, description
-			LIMIT MAX(8, (SELECT COUNT(*) FROM starred))
-		`, user.id, now, owner.all, owner.owner),
+		readQuickActions(db.client, user.id, owner, now),
 		db.client.$queryRawUnsafe<UsageRow[]>(`
 			SELECT e.project_id, COUNT(*) AS entry_count, SUM(${duration}) AS total_seconds, MAX(e.started_at) AS latest_started_at
 			FROM time_entries e JOIN projects p ON p.id = e.project_id
@@ -157,9 +168,7 @@ export const fetchTimePage = async (db: Database, user: TimeUser, url: URL, incl
 		WHERE julianday(ended_at) IS NOT NULL AND (? = 1 OR user_id IS ?)
 		ORDER BY julianday(ended_at) DESC, id DESC LIMIT 1
 	`, previousOwner.all, previousOwner.owner)
-	const normalize = <T extends Omit<UsageRow, "project_id">>(row: T) => ({ ...row, entry_count: Number(row.entry_count), total_seconds: Number(row.total_seconds) })
-	const quickActions = quickRows.map(({ star_id, project_id, ...row }) => ({ ...normalize(row), project_id: project_id === null ? null : Number(project_id), starred: star_id !== null }))
-	const projectUsage = usageRows.map(row => ({ ...normalize(row), project_id: Number(row.project_id) }))
+	const projectUsage = usageRows.map(row => ({ ...normalizeUsage(row), project_id: Number(row.project_id) }))
 	return { ...history, history_years: historyYears, total, offset: pageOffset, limit: TIME_PAGE_SIZE, running, previous_ended_at: previous?.ended_at ?? null, quick_actions: quickActions, project_usage: projectUsage }
 }
 
@@ -168,7 +177,11 @@ export const fetchTimeDescriptions = async (db: Database, user: TimeUser, url: U
 	const project = parseIntegerQuery("project_id", url.searchParams.get("project_id") ?? "")
 	if (project <= 0) throw new HttpError(400, "Project must be a positive integer")
 	const query = (url.searchParams.get("q") ?? "").trim().toLowerCase()
-	const rows = await db.client.$queryRawUnsafe<Array<{ text: string; count: number | bigint; latest: string }>>(`
+	return readTimeDescriptions(db.client, owner, project, query)
+}
+
+export const readTimeDescriptions = async (client: Database["client"], owner: ReturnType<typeof scope>, project: number, query: string) => {
+	const rows = await client.$queryRawUnsafe<Array<{ text: string; count: number | bigint; latest: string }>>(`
 		SELECT TRIM(e.description) AS text, COUNT(*) AS count, MAX(e.started_at) AS latest
 		FROM time_entries e
 		WHERE e.project_id = ? AND (? = 1 OR e.user_id IS ?) AND TRIM(COALESCE(e.description, '')) <> ''

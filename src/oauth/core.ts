@@ -16,8 +16,23 @@ export const scopes = {
 	"shopping_lists:write": "Create and edit shopping lists, items and sharing",
 	"todos:read": "View todo lists and todos",
 	"todos:write": "Create, edit, archive, delete and share todo lists and todos",
+	"time:read": "View your timers, time entries, shortcuts and reports",
+	"time:write": "Manage your timers, time entries and shortcuts",
+	"projects:read": "View shared projects",
+	"projects:write": "Create, change, merge and delete shared projects",
+	"clients:read": "View shared clients",
+	"clients:write": "Create, change, merge and delete shared clients",
+	"time:read_all": "Administrator access to read everyone's time and reports, including unassigned time",
+	"time:write_all": "Administrator access to change and delete everyone's time, including unassigned time",
 } as const
 export type Scope = keyof typeof scopes
+export const isAdminScope = (value: string) => value === "time:read_all" || value === "time:write_all"
+export const effectiveScope = (scope: string, isAdmin: boolean) => isAdmin ? scope : scope.split(" ").filter(value => !isAdminScope(value)).join(" ")
+export const teamScope = (scope: Scope) => scope === "time:read" ? "time:read_all" : scope === "time:write" ? "time:write_all" : scope
+export const hasScope = (identity: { scope: string }, scope: Scope) => {
+	const granted = identity.scope.split(" ")
+	return granted.includes(scope) || granted.includes(teamScope(scope))
+}
 export const secret = () => randomBytes(32).toString("base64url")
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export const expires = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString()
@@ -70,10 +85,11 @@ export const sessionHash = (req: Request) => hash(req.headers.get("cookie")?.mat
 
 export const authenticateMcp = async (req: Request) => {
 	const value = req.headers.get("authorization")?.match(/^Bearer (pmcp_[A-Za-z0-9_-]{43})$/)?.[1]
-	const record = value ? await db.client.oAuthToken.findUnique({ where: { hash: hash(value) }, include: { grant: { include: { client: { select: { name: true } }, user: { select: { id: true, name: true, username: true } } } } } }) : null
+	const record = value ? await db.client.oAuthToken.findUnique({ where: { hash: hash(value) }, include: { grant: { include: { client: { select: { name: true } }, user: { select: { id: true, name: true, username: true, is_admin: true } } } } } }) : null
 	if (!record || record.kind !== "access" || record.expires_at <= new Date().toISOString() || record.grant.revoked_at || record.grant.resource !== `${oauthOrigin(req)}/mcp`) throw new HttpError(401, "Sign in to Pupler to use MCP")
 	await db.client.oAuthGrant.update({ where: { id: record.grant_id }, data: { last_used_at: new Date().toISOString() } })
-	return record.grant
+	// A demoted administrator must lose team access even for existing tokens.
+	return { ...record.grant, scope: effectiveScope(record.grant.scope, record.grant.user.is_admin) }
 }
 
 export class MissingScopeError extends HttpError {
@@ -83,8 +99,8 @@ export class MissingScopeError extends HttpError {
 }
 
 export type McpIdentity = Awaited<ReturnType<typeof authenticateMcp>>
-export const requireScope = (identity: McpIdentity, scope: Scope) => {
-	if (!identity.scope.split(" ").includes(scope)) throw new MissingScopeError(scope)
+export const requireScope = (identity: { scope: string }, scope: Scope) => {
+	if (!hasScope(identity, scope)) throw new MissingScopeError(scope)
 }
 
 export const challenge = (req: Request) => Response.json({ error: "unauthorized" }, {

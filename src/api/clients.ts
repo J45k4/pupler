@@ -77,7 +77,7 @@ const parseOptionalClientColor = (body: JsonObject, field = "color") => {
 	return parseClientColor(rawColor)
 }
 
-const defaultClientColor = (name: string) => {
+export const defaultClientColor = (name: string) => {
 	const total = [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0)
 	return DEFAULT_CLIENT_COLORS[total % DEFAULT_CLIENT_COLORS.length]!
 }

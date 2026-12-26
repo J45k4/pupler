@@ -7,7 +7,7 @@ For focused checks:
 
 ```sh
 bun test test/punisher.test.ts
-bun test test/mcp.test.ts
+bun test --timeout 30000 test/mcp.test.ts test/mcp-time.test.ts test/mcp-time-math.test.ts
 bun test test/api.test.ts test/e2e.test.ts
 bun test test/migrations.test.ts
 bun test test/api-cache.test.ts test/fetch-optimization.test.ts test/offline.test.ts test/offline-refresh.test.ts test/static-assets.test.ts
@@ -32,6 +32,10 @@ protected-route loop.
 session or ordinary OAuth bearer token. Punisher checks that an invalid link is
 rejected. `test/mcp.test.ts` tests the complete upload lifecycle, OAuth code and
 refresh flows, scopes, revocation, and shopping-list viewer/editor permissions.
+`test/mcp-time.test.ts` connects the MCP SDK to isolated HTTP servers with OAuth
+and checks all 39 time, project and client tools, including permissions, timer
+races, rollback and agreement with the web API. `test/mcp-time-math.test.ts`
+checks calendar boundaries, daylight saving changes, gap detection and overlaps.
 
 API and migration behavior live in `test/api.test.ts` and
 `test/migrations.test.ts`; `test/e2e.test.ts` checks HTTP integration. Keep

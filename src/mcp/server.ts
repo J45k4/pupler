@@ -8,37 +8,46 @@ import { receiptDetailRoute, receiptPictureRoute } from "../api/purchase-receipt
 import { productsCollectionRoute } from "../api/products"
 import { receiptItemDetailRoute } from "../api/receipt-items"
 import { receiptDetailSelect } from "../api/reference-details"
-import { authenticateMcp, challenge, MissingScopeError, oauthOrigin, readLimited, requireScope, trustedOrigin, type McpIdentity, type Scope } from "../oauth/core"
+import { authenticateMcp, challenge, hasScope, MissingScopeError, oauthOrigin, readLimited, requireScope, teamScope, trustedOrigin, type McpIdentity, type Scope } from "../oauth/core"
 import { amount, appendLines, createReceipt, createReceiptSchema, idSchema, lineSchema, productSchema, receiptFields, receiptResult } from "./receipts"
 import { imageTypes, prepareUpload, replaceImage, uploadedImage } from "./uploads"
 import { registerShoppingListTools } from "./shopping-lists"
 import { registerInventoryTools } from "./inventory"
 import { registerTodoTools } from "./todos"
+import { registerTimeTools } from "./time"
 import { bodyOf, collectionRequest, requestFor } from "./requests"
 
-const toolsScopes = new Map<string, Scope>()
+const toolsScopes = new Map<string, Scope[]>()
 const page = { limit: z.number().int().min(1).max(100).default(30), before_id: idSchema.optional() }
 const createProductSchema = z.object({ ...productSchema.shape, ingredient_id: idSchema.nullable().optional() }).strict()
 const insufficientScope = (origin: string, scope: Scope) => `Bearer error="insufficient_scope", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scope}"`
 
 const createServer = (identity: McpIdentity, origin: string) => {
-	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, products, inventory, shopping lists and todos. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up. Todo lists are private to their members; viewers can read, editors can manage todos and sharing, and members can hide or show lists for themselves using set_todo_list_visibility. Prefer archiving todos with update_todo instead of deleting them when history should be kept." })
-	const register = <S extends z.ZodType>(name: string, description: string, scope: Scope | null, schema: S, handler: (args: z.output<S>) => Promise<unknown>, image = false, destructive = false) => {
-		if (scope) toolsScopes.set(name, scope)
-		server.registerTool(name, { description, inputSchema: schema as z.ZodType, annotations: { readOnlyHint: /^(get_|list_|search_)/.test(name), destructiveHint: destructive, openWorldHint: false }, _meta: { securitySchemes: [{ type: "oauth2", scopes: scope ? [scope] : [] }] } }, async args => {
+	const server = new McpServer({ name: "pupler", version: "1.0.0" }, { instructions: "Manage Pupler receipts, products, inventory, shopping lists, todos, time tracking, projects and clients. Time defaults to the connected user. Check the running timer before starting or switching. Resolve ambiguous project and client names using list_projects and list_clients. Prefer archiving shared projects and clients. Preview project merges first. Use the user's IANA timezone for calendar reports. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up. Todo lists are private to their members; viewers can read, editors can manage todos and sharing, and members can hide or show lists for themselves using set_todo_list_visibility. Prefer archiving todos with update_todo instead of deleting them when history should be kept." })
+	const register = <S extends z.ZodType>(name: string, description: string, scope: Scope | Scope[] | null, schema: S, handler: (args: z.output<S>) => Promise<unknown>, image = false, destructive = false) => {
+		const required = Array.isArray(scope) ? scope : scope ? [scope] : []
+		toolsScopes.set(name, required)
+		const securitySchemes = [{ type: "oauth2", scopes: required }]
+		if (required.some(value => value !== teamScope(value))) securitySchemes.push({ type: "oauth2", scopes: required.map(teamScope) })
+		server.registerTool(name, { description, inputSchema: schema as z.ZodType, annotations: { readOnlyHint: /^(get_|list_|search_|find_|suggest_|preview_|compare_)/.test(name), destructiveHint: destructive, openWorldHint: false }, _meta: { securitySchemes } }, async args => {
 			try {
-				if (scope) requireScope(identity, scope)
+				for (const value of required) requireScope(identity, value)
 				const result = await handler(args as z.output<S>)
 				if (image) return { content: [result as ImageContent] }
 				const object = result as Record<string, unknown>
 				return { content: [{ type: "text" as const, text: JSON.stringify(object) }], structuredContent: object }
 			} catch (error) {
-				const message = error instanceof HttpError ? error.message : error instanceof Error && "code" in error && error.code === "P2002" ? "A product with this barcode already exists. Search products and use its product_id." : "The operation failed. Check the input and retry with the same idempotency key."
+				const receiptImport = name === "create_receipt" || name === "add_receipt_lines"
+				const duplicateProduct = (receiptImport || name === "create_product") && error instanceof Error && "code" in error && error.code === "P2002"
+				const message = error instanceof HttpError ? error.message
+					: duplicateProduct ? "A product with this barcode already exists. Search products and use its product_id."
+					: receiptImport ? "The operation failed. Check the input and retry with the same idempotency key."
+					: "The operation failed. Check the input and current state before retrying."
 				return { isError: true, content: [{ type: "text" as const, text: message }], ...(error instanceof MissingScopeError ? { _meta: { "mcp/www_authenticate": [insufficientScope(origin, error.scope)] } } : {}) }
 			}
 		})
 	}
-	register("get_account", "Show the connected Pupler account and granted permissions.", null, z.object({}), async () => ({ user: identity.user, scopes: identity.scope.split(" "), shared_receipts: true }))
+	register("get_account", "Show the connected Pupler account and granted permissions.", null, z.object({}), async () => ({ user: identity.user, scopes: identity.scope.split(" ").filter(Boolean), shared_receipts: true }))
 	register("list_receipts", "Find receipts by store, purchase date, or group. Returns a bounded page; use next_before_id for the next page.", "receipts:read", z.object({ ...page, store_name: z.string().max(300).optional(), group_id: idSchema.nullable().optional(), from: z.iso.datetime({ offset: true }).optional(), to: z.iso.datetime({ offset: true }).optional() }).strict(), async input => {
 		const rows = await db.client.receipt.findMany({ where: { ...(input.before_id ? { id: { lt: input.before_id } } : {}), ...(input.store_name ? { store_name: { contains: input.store_name } } : {}), ...(input.group_id !== undefined ? { group_id: input.group_id } : {}), ...((input.from || input.to) ? { purchased_at: { gte: input.from, lte: input.to } } : {}) }, orderBy: { id: "desc" }, take: input.limit + 1, select: receiptDetailSelect })
 		return { receipts: rows.slice(0, input.limit), next_before_id: rows.length > input.limit ? rows[input.limit - 1]!.id : null }
@@ -73,6 +82,7 @@ const createServer = (identity: McpIdentity, origin: string) => {
 	registerShoppingListTools(register, identity)
 	registerInventoryTools(register)
 	registerTodoTools(register, identity)
+	registerTimeTools(register, identity)
 	return server
 }
 
@@ -86,8 +96,11 @@ export const mcpRoute = async (req: Request) => {
 		const body = JSON.parse((await readLimited(req, 1024 * 1024)).toString())
 		server = createServer(identity, origin)
 		if (body?.method === "tools/call") {
-			const scope = toolsScopes.get(body.params?.name)
-			if (scope && !identity.scope.split(" ").includes(scope)) return Response.json({ error: "insufficient_scope", scope }, { status: 403, headers: { "WWW-Authenticate": insufficientScope(origin, scope), "Cache-Control": "no-store" } })
+			const args = body.params?.arguments
+			const otherUser = args?.all_users === true || (args?.user_id !== undefined && args.user_id !== identity.user_id)
+			const required = toolsScopes.get(body.params?.name) ?? []
+			const scope = required.map(value => otherUser ? teamScope(value) : value).find(value => !hasScope(identity, value))
+			if (scope) return Response.json({ error: "insufficient_scope", scope }, { status: 403, headers: { "WWW-Authenticate": insufficientScope(origin, scope), "Cache-Control": "no-store" } })
 		}
 		const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
 		await server.connect(transport)

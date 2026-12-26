@@ -1,10 +1,11 @@
 import { formatDateTime } from "./dates"
 import { useState } from "react"
 import { apiFetch } from "./api"
+import { useAuth } from "./auth"
 import { Status, useApi } from "./lib"
 
 type Connection = { id: string; scope: string; created_at: string; last_used_at: string | null; client: { name: string } }
-const available: { value: string; label: string }[] = [
+const permissions: { value: string; label: string; admin?: boolean }[] = [
 	{ value: "receipts:read", label: "View receipts" },
 	{ value: "receipts:write", label: "Manage receipts and images" },
 	{ value: "products:read", label: "Search products" },
@@ -15,6 +16,14 @@ const available: { value: string; label: string }[] = [
 	{ value: "shopping_lists:write", label: "Manage shopping lists" },
 	{ value: "todos:read", label: "View todos" },
 	{ value: "todos:write", label: "Manage todos" },
+	{ value: "time:read", label: "View my time and reports" },
+	{ value: "time:write", label: "Manage my timers and time entries" },
+	{ value: "projects:read", label: "View projects" },
+	{ value: "projects:write", label: "Manage shared projects" },
+	{ value: "clients:read", label: "View clients" },
+	{ value: "clients:write", label: "Manage shared clients" },
+	{ value: "time:read_all", label: "View everyone's time and reports", admin: true },
+	{ value: "time:write_all", label: "Manage everyone's timers and time entries", admin: true },
 ]
 const permissionGroups = [
 	{ key: "receipts", label: "Receipts" },
@@ -22,9 +31,14 @@ const permissionGroups = [
 	{ key: "inventory", label: "Inventory" },
 	{ key: "shopping_lists", label: "Shopping lists" },
 	{ key: "todos", label: "Todos" },
+	{ key: "time", label: "Time" },
+	{ key: "projects", label: "Projects" },
+	{ key: "clients", label: "Clients" },
 ]
 
 export const ConnectedApps = () => {
+	const { user } = useAuth()
+	const available = permissions.filter(permission => !permission.admin || user?.is_admin)
 	const { data, loading, error, reload, update } = useApi<Connection[]>("/api/auth/connections")
 	const [status, setStatus] = useState("")
 	const [pending, setPending] = useState<string | null>(null)
@@ -32,7 +46,7 @@ export const ConnectedApps = () => {
 	const [draft, setDraft] = useState<string[]>([])
 	const startEdit = (connection: Connection) => {
 		setEditing(connection.id)
-		setDraft(connection.scope.split(" ").filter(Boolean))
+		setDraft(connection.scope.split(" ").filter(value => available.some(permission => permission.value === value)))
 		setStatus("")
 	}
 	const toggle = (value: string) => setDraft(current => current.includes(value) ? current.filter(scope => scope !== value) : [...current, value])
