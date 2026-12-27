@@ -1,4 +1,5 @@
 import "store.flex";
+import "monolith/sync-flexdb.flex";
 
 // Check a newly written, private copy. Opening a FlexDB may repair an
 // incomplete tail, so never use the original file for validation.
@@ -36,7 +37,20 @@ fn check_copy(path, original_size) {
 			relations = relations + 1;
 			fields = next(fields);
 		}
-		if !problem && (count(scan("sequences")) != relations || fd_size(load64(db + 40)) != relations + 2) {
+		// Backups made before client grant types were recorded have only
+		// sequences and attachments. Opening the restored store adds modes.
+		let native_tables = 2;
+		let modes = table("oauth_client_modes");
+		if modes {
+			if !oauth_client_modes_matches(modes) { fail(500, "Invalid OAuth client settings."); }
+			native_tables = native_tables + 1;
+		}
+		// Pre-sync backups have neither table. A partial ledger must fail.
+		if mono_sync_epochs_table(db) || mono_sync_receipts_table(db) {
+			if !mono_sync_check(db, query) { fail(500, "Invalid sync history."); }
+			native_tables = native_tables + 2;
+		}
+		if !problem && (count(scan("sequences")) != relations || fd_size(load64(db + 40)) != relations + native_tables) {
 			fail(500, "Unexpected Pupler tables.");
 		}
 		if !problem {

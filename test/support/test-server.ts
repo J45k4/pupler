@@ -89,7 +89,7 @@ export class TestServer {
 		this.sessionCookie = server.sessionCookie
 	}
 
-	static async start(options: { publicOrigin?: string; trustedProxyIps?: string; listEditor?: boolean } = {}): Promise<TestServer> {
+	static async start(options: { publicOrigin?: string; trustedProxyIps?: string; listEditor?: boolean; seed?: (db: Database) => void } = {}): Promise<TestServer> {
 		const port = await getFreePort()
 		const tempDir = mkdtempSync(join(tmpdir(), "pupler-e2e-"))
 		const fixture = join(tempDir, "pupler.sqlite")
@@ -110,6 +110,7 @@ export class TestServer {
 				seedDb.run("INSERT INTO shopping_list_members(shopping_list_id,user_id,role,created_at) VALUES (1,1,'editor',?)", [now])
 				seedDb.run("INSERT INTO todo_list_members(todo_list_id,user_id,role,created_at) VALUES (1,1,2,?)", [now])
 			}
+			options.seed?.(seedDb)
 		} finally {
 			seedDb.close()
 		}

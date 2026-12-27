@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { acknowledge, attempt, calendarBounds, deviceReport, enqueue, fromFields, nextChange, newState, viewOf } from "../web/device-model.js"
+import { IDBFactory } from "fake-indexeddb"
+import { createSyncStore } from "../../flexscript/libs/monolith/sync-store.js"
+import { deviceModel, acknowledge, attempt, calendarBounds, deviceReport, enqueue, fromFields, nextChange, newState, viewOf } from "../web/device-model.js"
 import { calendarLanes, selectedRange } from "../web/calendar.js"
 import { createCipheriv, createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
 import { isoCBOR } from "@simplewebauthn/server/helpers"
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { migrateDatabase } from "../../src/migrations"
@@ -37,10 +39,12 @@ function temporary() {
 	return join(root, "pupler.flexdb")
 }
 
-async function start(path = temporary(), env: Record<string, string> = {}) {
-	const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, routes: { "/": new Response("ok") } })
-	const port = String(probe.port)
-	await probe.stop(true)
+async function start(path = temporary(), env: Record<string, string> = {}, port = "") {
+	if (!port) {
+		const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, routes: { "/": new Response("ok") } })
+		port = String(probe.port)
+		await probe.stop(true)
+	}
 	base = "http://127.0.0.1:" + port
 	// Exercise the packaged server from an empty directory on every test.
 	server = Bun.spawn([join(import.meta.dir, "../../dist/pupler-flex"), port, path], {
@@ -102,6 +106,65 @@ test("first account, authorization, origin, tokens and session revocation", asyn
 	expect((await request("products", "GET", undefined, owner, bearer)).status).toBe(401)
 	expect((await request("auth/logout", "POST", {})).status).toBe(204)
 	expect((await request("auth/session")).status).toBe(401)
+})
+
+test("session cookies are unique and explicit authorization never falls back to a cookie", async () => {
+	await setup()
+	const session = async (cookies: string, authorization?: string) =>
+		(await request("auth/session", "GET", undefined, cookies, authorization ? { Authorization: authorization } : {})).status
+	expect(await session("other=1; " + owner + "; another=2")).toBe(200)
+	expect(await session(owner + "; " + owner)).toBe(401)
+	expect(await session(owner + "; pupler_flex_session=")).toBe(401)
+	expect(await session("pupler_flex_session=wrong; " + owner)).toBe(401)
+	expect(await session(owner, "Bearer invalid")).toBe(401)
+	expect(await session(owner, "Basic abcd")).toBe(401)
+	expect(await session(owner)).toBe(200)
+})
+
+test("registered routes enforce the current role and credential before decoding a body", async () => {
+	await setup()
+	const other = await member()
+	const key = (await request("auth/api-keys", "POST", { name: "admin CLI" })).data.key
+	const bearer = { Authorization: "Bearer " + key }
+	const malformed = (path: string, method: string, cookie: string, headers = {}) =>
+		request(path, method, {}, cookie, { "Content-Type": "text/plain", ...headers })
+
+	// A browser cookie cannot upgrade an explicit API key to a browser session.
+	for (const [path, method] of [
+		["auth/api-keys", "POST"], ["auth/api-keys/1", "DELETE"], ["auth/password", "POST"],
+		["auth/passkeys/options", "POST"], ["auth/connections/abc_123", "PATCH"],
+		["users", "POST"], ["users/2", "PATCH"], ["users/2/invite", "POST"],
+		["update", "POST"], ["external-integrations/clockify", "POST"], ["import-schedules/1/run", "POST"],
+	] as const) {
+		expect((await malformed(path, method, owner, bearer)).status, path).toBe(403)
+		expect((await malformed(path, method, owner)).status, path).toBe(415)
+	}
+	expect((await request("offline/snapshot", "GET", undefined, owner, bearer)).status).toBe(403)
+	expect((await request("products", "GET", undefined, owner, bearer)).status).toBe(200)
+	expect((await request("jobs/events", "GET", undefined, other)).status).toBe(403)
+	expect((await request("auth/connections", "GET", undefined, other)).status).toBe(200)
+	expect((await request("users/1", "GET", undefined, other)).status).toBe(404)
+	expect((await malformed("users", "POST", other)).status).toBe(403)
+	expect((await request("users/2", "PATCH", { is_admin: true })).status).toBe(200)
+	expect((await request("users/1", "GET", undefined, other)).status).toBe(200)
+	expect((await request("users/2", "PATCH", { is_admin: false })).status).toBe(200)
+	expect((await request("users", "GET", undefined, other)).status).toBe(403)
+	expect((await request("users/1", "GET", undefined, other)).status).toBe(404)
+	expect((await request("users")).data).toHaveLength(2)
+})
+
+test("only registered methods and complete paths reach the resource handler", async () => {
+	await setup()
+	const group = (await request("groups", "POST", { name: "Keep" })).data
+	const path = "groups/" + group.id
+	for (const invalid of [path + "/", path + "/extra", "groups//" + group.id, "groups/:id", "groups/%31", "groups/01", "groups/1/anything/2"]) {
+		expect((await request(invalid, "DELETE")).status, invalid).toBe(404)
+	}
+	expect((await request(path, "POST", { name: "Changed" })).status).toBe(405)
+	expect((await request(path, "HEAD")).status).toBe(200)
+	expect((await request(path)).data.name).toBe("Keep")
+	expect((await request("auth/invites/anything/new", "POST", {}, "")).status).toBe(404)
+	expect((await request("auth/password", "POST", {}, "")).status).toBe(401)
 })
 
 test("native CLI uses the standalone server with a revocable API key and protects output files", async () => {
@@ -276,6 +339,75 @@ test("SQLite migration preserves sparse IDs, sequence high water marks, credenti
 	expect((await request("projects", "POST", { name: "Next" })).data.id).toBe(124)
 })
 
+test("SQLite migration preserves signed instants, rejects invalid ones and permits edits across 1970", async () => {
+	const target = temporary()
+	const source = join(root, "timestamps.sqlite")
+	migrateDatabase(source)
+	const earliest = "0001-01-01T00:00:00.000Z"
+	const latest = "9999-12-31T23:59:59.999Z"
+	const before = "1969-12-31T23:59:58.000Z"
+	const minusOne = "1969-12-31T23:59:59.999Z"
+	const after = "1970-01-01T00:00:02.000Z"
+	const sqlite = new Database(source)
+	sqlite.run("INSERT INTO users (id,name,username,password_hash,is_admin,created_at,updated_at) VALUES (1,?,?,?,1,?,?)", [credentials.name, credentials.username, await Bun.password.hash(credentials.password), earliest, after])
+	sqlite.run("INSERT INTO projects(id,name,color,created_at,updated_at) VALUES (1,'Epoch','#abcdef',?,?)", [minusOne, latest])
+	sqlite.run("INSERT INTO time_entries(id,user_id,project_id,started_at,ended_at,created_at,updated_at) VALUES (1,1,1,?,?,?,?)", [before, after, before, minusOne])
+	sqlite.close()
+	const run = () => {
+		const original = readFileSync(source)
+		const result = Bun.spawnSync(["dist/pupler-import", source, target])
+		expect(readFileSync(source)).toEqual(original)
+		return result
+	}
+	const setStart = (value: string) => {
+		const db = new Database(source)
+		db.run("UPDATE time_entries SET started_at = ?", [value])
+		db.close()
+	}
+	for (const bad of ["1969-02-29T00:00:00Z", "0001-01-01T00:00:00+00:01", "9999-12-31T23:59:59-00:01", "not a date"]) {
+		setStart(bad)
+		const result = run()
+		expect(result.exitCode).toBe(1)
+		expect(result.stderr.toString()).toContain("Invalid timestamp in started_at")
+		expect(existsSync(target)).toBe(false)
+	}
+	setStart(before)
+	expect(run().exitCode).toBe(0)
+	await start(target)
+	owner = (await request("auth/login", "POST", credentials, "")).cookie
+	expect((await request("projects/1")).data).toMatchObject({ created_at: minusOne, updated_at: latest })
+	expect((await request("time-entries/1")).data).toMatchObject({ started_at: before, ended_at: after, updated_at: minusOne })
+	const report = await request("time-report?" + new URLSearchParams({ from: before, to: after }))
+	expect(report.data.total_seconds).toBe(4)
+	const edit = await request("time-entries/1", "PATCH", { description: "Imported" })
+	expect(edit.status).toBe(200)
+	expect(edit.data).toMatchObject({ started_at: before, ended_at: after, description: "Imported" })
+	expect(Date.parse(edit.data.updated_at)).toBeGreaterThan(-1)
+	await stop()
+	await start(target)
+	expect((await request("time-entries/1")).data).toMatchObject({ started_at: before, ended_at: after, description: "Imported" })
+})
+
+test("REST timers keep negative milliseconds distinct from invalid timestamps", async () => {
+	await setup()
+	const project_id = (await request("projects", "POST", { name: "Epoch" })).data.id
+	const create = (started_at: string) => request("time-entries/start", "POST", { user_id: 1, project_id, started_at })
+	const first = await create("1970-01-01T00:59:59.998+01:00")
+	expect(first.status).toBe(201)
+	expect(first.data.started_at).toBe(new Date(-2).toISOString())
+	for (const bad of [new Date(-3).toISOString(), new Date(-2).toISOString(), "1969-11-31T00:00:00Z"]) {
+		expect((await create(bad)).status).toBe(400)
+	}
+	const second = await create(new Date(-1).toISOString())
+	expect(second.status).toBe(201)
+	expect((await request("time-entries/1")).data.ended_at).toBe(new Date(-1).toISOString())
+	const stopTimer = (ended_at: string) => request("time-entries/2/stop", "POST", { ended_at })
+	expect((await stopTimer("bad time")).status).toBe(400)
+	expect((await stopTimer(new Date(-1).toISOString())).status).toBe(400)
+	expect((await stopTimer(new Date(0).toISOString())).status).toBe(200)
+	expect((await request("time-report?range=all")).data.total_seconds).toBe(0.002)
+})
+
 test("import failure leaves no destination and does not change the source", () => {
 	const target = temporary()
 	const source = join(root, "invalid.sqlite")
@@ -344,6 +476,26 @@ test("spending uses the selected time zone only for that request", async () => {
 	}
 })
 
+test("offline report totals preserve a split across a day boundary down to the millisecond", () => {
+	const from = Date.parse("2026-03-16T23:59:55.904Z")
+	const midnight = from + 4096
+	const to = midnight + 3968
+	const entry = (id: number, start: number, end: number) => ({
+		id, user_id: 1, project_id: 1, started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(),
+	})
+	const report = (entries: ReturnType<typeof entry>[]) => deviceReport({
+		user: { id: 1 }, projects: [{ id: 1, name: "Test", client_id: 1 }], clients: [{ id: 1, name: "Client" }],
+		incomplete_before: null, entries,
+	}, [from, midnight, to], to)
+	const original = report([entry(1, from, to)])
+	const split = report([entry(1, from, midnight), entry(2, midnight, to)])
+	expect(split.total).toBe(original.total)
+	expect(split.total).toBe(8.064)
+	expect(split.projects[0]!.seconds).toBe(8.064)
+	expect(split.clients[0]!.seconds).toBe(8.064)
+	expect(split.days.map((day: { seconds: number }) => day.seconds)).toEqual([4.096, 3.968])
+})
+
 test("device report boundaries start on Monday and include leap days and year changes", () => {
 	const week = calendarBounds(new Date(2027, 0, 3, 10), false)
 	expect(week).toHaveLength(8)
@@ -353,6 +505,13 @@ test("device report boundaries start on Monday and include leap days and year ch
 	expect(february).toHaveLength(30)
 	expect(february[0]).toBe(+new Date(2028, 1, 1))
 	expect(february[29]).toBe(+new Date(2028, 2, 1))
+	const early = calendarBounds(new Date("0004-02-19T12:00:00"), true)
+	expect(early).toHaveLength(30)
+	expect(early[0]).toBe(Date.parse("0004-02-01T00:00:00"))
+	expect(early[29]).toBe(Date.parse("0004-03-01T00:00:00"))
+	const epoch = calendarBounds(new Date("1969-12-31T12:00:00"), false)
+	expect(epoch[0]).toBe(Date.parse("1969-12-29T00:00:00"))
+	expect(epoch[7]).toBe(Date.parse("1970-01-05T00:00:00"))
 })
 
 test("calendar ranges preserve distinct instants through both Helsinki clock changes", () => {
@@ -676,8 +835,226 @@ test("offline batches resolve local IDs, reject stale timers and replay safely",
 	expect((await request("time-entries/1")).data.ended_at).toBe("2026-03-20T09:45:00.000Z")
 	await stop()
 	await start(path)
-	expect((await batch([list])).data.results[0].status).toBe(409)
+	expect((await request("offline/sync")).data.sync_session).toBe(sync_session)
+	expect((await batch(queued)).data).toEqual(first.data)
+	expect((await batch([list], { sync_session: crypto.randomUUID() })).data.results[0].status).toBe(409)
+	expect((await batch([{ ...list, body: { name: "Mismatch" } }])).data.results[0].status).toBe(409)
 	expect((await request("shopping-lists")).data).toHaveLength(2)
+})
+
+test("a switch receipt versions both timers in a batch and rechecks access to the stopped one", async () => {
+	await setup()
+	const other = await member()
+	const project_id = (await request("projects", "POST", { name: "Timers" })).data.id
+	const client_id = crypto.randomUUID()
+	const sync_session = (await deviceTransport("sync", undefined, other)).sync_session
+	const batch = async (...operations: object[]) =>
+		(await deviceTransport("sync", { user_id: 2, client_id, sync_session, operations }, other)).results
+	const begin = (local_id: number, hour: number) => ({
+		id: crypto.randomUUID(), path: "/api/time-entries/start", method: "POST", local_id,
+		body: { project_id, started_at: "2026-03-20T" + hour + ":00:00Z" },
+	})
+	const a = begin(-1, 10)
+	const b = { ...begin(-2, 11), expected_running_id: a.local_id, base_operation_id: a.id }
+	const edit = { id: crypto.randomUUID(), path: "/api/time-entries/-1", method: "PATCH", body: { description: "Updated" }, base_operation_id: b.id }
+	const finish = { id: crypto.randomUUID(), path: "/api/time-entries/-2/stop", method: "POST", body: { ended_at: "2026-03-20T12:00:00Z" }, base_operation_id: b.id }
+	const results = await batch(a, b, edit, finish)
+	expect(results.map((row: any) => row.status)).toEqual([200, 200, 200, 200])
+	const stopped = results[1].result.stopped
+	expect(stopped).toEqual({ id: results[0].result.id, previous_updated_at: results[0].result.updated_at, updated_at: expect.any(String) })
+	expect(Date.parse(stopped.updated_at)).toBeGreaterThan(Date.parse(stopped.previous_updated_at))
+	expect(Date.parse(results[2].result.updated_at)).toBeGreaterThan(Date.parse(stopped.updated_at))
+	expect(results[2].result.description).toBe("Updated")
+	expect(results[3].result.ended_at).toBe("2026-03-20T12:00:00.000Z")
+	expect(await batch(a, b, edit, finish)).toEqual(results)
+	const c = begin(-3, 13)
+	const stale = { ...edit, id: crypto.randomUUID() }
+	const unrelated = { ...edit, id: crypto.randomUUID(), path: "/api/time-entries/-3" }
+	expect((await batch(c, stale, unrelated)).map((row: any) => row.status)).toEqual([200, 409, 409])
+	expect((await request("time-entries/" + stopped.id, "PATCH", { user_id: 1 })).status).toBe(200)
+	const replay = (await batch(b))[0]
+	expect(replay.status).toBe(200)
+	expect(replay.result.id).toBe(results[1].result.id)
+	expect(replay.result.stopped).toBeNull()
+	expect((await batch({ ...edit, id: crypto.randomUUID() }))[0].status).toBe(404)
+})
+
+test("offline delivery retries publish once across parallel requests, mixed batches and restart", async () => {
+	const path = await setup()
+	const client_id = crypto.randomUUID()
+	const sync_session = (await request("offline/sync")).data.sync_session
+	const batch = async (operations: object[]) => {
+		const response = await request("offline/sync", "POST", { user_id: 1, sync_session, client_id, operations })
+		expect(response.status).toBe(200)
+		return response.data.results as { status: number, result?: { id: number } }[]
+	}
+	const add = (n: number) => ({
+		id: crypto.randomUUID(), local_id: -n, path: "/api/shopping-list-items", method: "POST",
+		body: { name: "Retry " + n, shopping_list_id: 1 },
+	})
+	const first = add(1)
+	const replies = await Promise.all(Array.from({ length: 8 }, () => batch([first])))
+	expect(replies[0]![0]!.status).toBe(200)
+	for (const reply of replies) expect(reply).toEqual(replies[0]!)
+	const final = add(49)
+	const rejected = { ...final, body: { ...final.body, name: "" } }
+	const between = Array.from({ length: 47 }, (_, i) => add(i + 2))
+	const batchResult = await batch([first, ...between, rejected, first])
+	expect(batchResult).toHaveLength(50)
+	expect(batchResult[0]).toEqual(batchResult[49])
+	expect(batchResult[48]!.status).toBe(400)
+	expect(batchResult.filter(row => row.status === 200)).toHaveLength(49)
+	const corrected = await batch([final, first, final])
+	expect(corrected[0]!.status).toBe(200)
+	expect(corrected[0]).toEqual(corrected[2])
+	expect(corrected[1]).toEqual(batchResult[0])
+	const conflicts = await batch([add(1), { ...first, body: { ...first.body, name: "Changed" } }])
+	expect(conflicts.map(row => row.status)).toEqual([409, 409])
+	expect(await batch(between.toReversed())).toEqual(batchResult.slice(1, 48).reverse())
+
+	const ids = [...batchResult.slice(0, 48), corrected[0]!].map(row => row.result!.id).sort((a, b) => a - b)
+	const stored = async () => (await request("shopping-list-items")).data.map((row: { id: number }) => row.id).sort((a: number, b: number) => a - b)
+	expect(new Set(ids).size).toBe(49)
+	expect(await stored()).toEqual(ids)
+	await stop()
+	await start(path)
+	expect(await batch([first, final])).toEqual([batchResult[0]!, corrected[0]!])
+	expect(await batch(between)).toEqual(batchResult.slice(1, 48))
+	expect((await batch([add(1), { ...first, body: { ...first.body, name: "Changed" } }])).map(row => row.status)).toEqual([409, 409])
+	expect(await stored()).toEqual(ids)
+})
+
+test("sync receipts, type-safe dependencies and versions survive a cold backup", async () => {
+	const source = await setup()
+	const client_id = crypto.randomUUID()
+	const sync_session = (await request("offline/sync")).data.sync_session
+	const snapshot = (await request("offline/snapshot")).data
+	const batch = async (operations: object[], extra = {}) => {
+		const response = await request("offline/sync", "POST", { account: snapshot.account, user_id: 1, sync_session, client_id, operations, ...extra })
+		expect(response.status).toBe(200)
+		return response.data.results
+	}
+	const create = { id: crypto.randomUUID(), local_id: -1, path: "/api/shopping-lists", method: "POST", body: { name: "Travel" } }
+	const [list] = await batch([create])
+	expect(list.status).toBe(200)
+	const saved = join(root, "sync-backup.flexdb")
+	await stop()
+	const copy = Bun.spawnSync(["dist/pupler-flex", "--backup", source, saved], { timeout: 5000 })
+	expect(copy.exitCode, copy.stderr.toString()).toBe(0)
+	await start(saved)
+	expect((await request("offline/sync")).data.sync_session).toBe(sync_session)
+	expect(await batch([create])).toEqual([list])
+	const item = { id: crypto.randomUUID(), local_id: -2, path: "/api/shopping-list-items", method: "POST", body: { name: "Tea", shopping_list_id: -1 } }
+	const [added] = await batch([item])
+	expect(added.result.shopping_list_id).toBe(list.result.id)
+	const change = { id: crypto.randomUUID(), path: "/api/shopping-list-items/-2", method: "PATCH", body: { done: true } }
+	const wrongType = { ...change, path: "/api/shopping-list-items/-1" }
+	const wrongBase = { ...change, base_operation_id: create.id }
+	const wrongField = { ...item, id: crypto.randomUUID(), local_id: -3, body: { name: "Missing", shopping_list_id: -2 } }
+	const alias = { ...change, local_id: -4 }
+	expect((await batch([wrongType, wrongBase, wrongField, alias])).map((r: any) => r.status)).toEqual([409, 409, 409, 400])
+	expect((await batch([change], { client_id: crypto.randomUUID() }))[0].status).toBe(409)
+	expect((await batch([change], { sync_session: crypto.randomUUID() }))[0].status).toBe(409)
+	const [done] = await batch([{ ...change, base_operation_id: item.id }])
+	expect(done.result.done).toBe(true)
+	const edited = await request("shopping-list-items/" + added.result.id, "PATCH", { name: "Coffee" })
+	expect(edited.status).toBe(200)
+	const stale = { ...change, id: crypto.randomUUID(), body: { done: false }, expected_updated_at: "2001-01-01T10:00:00Z" }
+	expect((await batch([stale]))[0].status).toBe(409)
+	expect((await batch([{ ...stale, expected_updated_at: edited.data.updated_at }]))[0].status).toBe(200)
+	expect(await batch([item])).toEqual([added])
+	expect((await request("shopping-list-items")).data).toMatchObject([{ id: added.result.id, name: "Coffee", done: false }])
+})
+
+test("two writes based on one offline version cannot both win in the same millisecond", async () => {
+	await setup()
+	const sync_session = (await request("offline/sync")).data.sync_session
+	const operations = Array.from({ length: 10 }, (_, n) => {
+		const local_id = -n - 1
+		const base = { id: crypto.randomUUID(), path: "/api/shopping-lists", method: "POST", local_id, body: { name: "Original " + n } }
+		const rename = (name: string) => ({
+			id: crypto.randomUUID(), path: base.path + "/" + local_id, method: "PATCH", base_operation_id: base.id, body: { name: name + n },
+		})
+		return [base, rename("First "), rename("Stale ")]
+	}).flat()
+	const reply = (await request("offline/sync", "POST", { user_id: 1, sync_session, client_id: crypto.randomUUID(), operations })).data
+	for (let i = 0; i < reply.results.length; i += 3) {
+		const [created, first, stale] = reply.results.slice(i, i + 3)
+		expect([created.status, first.status, stale.status]).toEqual([200, 200, 409])
+		expect(Date.parse(first.result.updated_at)).toBeGreaterThan(Date.parse(created.result.updated_at))
+	}
+	expect((await request("shopping-lists")).data.map((row: { name: string }) => row.name).filter((name: string) => name.startsWith("Stale"))).toEqual([])
+})
+
+test("a restart preserves replay permissions and never accepts a different account or client", async () => {
+	const path = await setup()
+	const other = await member()
+	const account = (await request("offline/snapshot", "GET", undefined, other)).data.account
+	const list = (await request("shopping-lists", "POST", { name: "Together" })).data
+	expect((await request("shopping-lists/" + list.id + "/members", "POST", { username: "other", role: "editor" })).status).toBe(201)
+	const op = {
+		id: crypto.randomUUID(), path: "/api/shopping-list-items", method: "POST",
+		body: { name: "Tea", shopping_list_id: list.id },
+	}
+	const payload = {
+		user_id: 2, account, client_id: crypto.randomUUID(), operations: [op],
+		sync_session: (await request("offline/sync", "GET", undefined, other)).data.sync_session,
+	}
+	const sync = (extra = {}, cookie = other) => request("offline/sync", "POST", { ...payload, ...extra }, cookie)
+	const created = (await sync()).data
+	expect(created.results[0].status).toBe(200)
+	expect((await request("shopping-lists/" + list.id + "/members/2", "DELETE")).status).toBe(204)
+	await stop()
+	await start(path)
+	const denied = (await sync()).data.results[0]
+	expect(denied.status).toBe(404)
+	expect(denied).not.toHaveProperty("result")
+	expect((await sync({}, owner)).status).toBe(401)
+	expect((await sync({ account: "" })).status).toBe(401)
+	expect((await sync({ client_id: crypto.randomUUID() })).data.results[0].status).toBe(409)
+	expect((await sync({ account: undefined, user_id: 1 }, owner)).data.results[0].status).toBe(409)
+	expect((await request("shopping-lists/" + list.id + "/members", "POST", { username: "other", role: "viewer" })).status).toBe(201)
+	expect((await sync()).data).toEqual(created)
+	expect((await request("shopping-list-items")).data).toHaveLength(1)
+})
+
+test("offline retries recheck both time entry owners and preserve deletion acknowledgements", async () => {
+	await setup()
+	const other = await member()
+	const project_id = (await request("projects", "POST", { name: "Shared project" })).data.id
+	const client_id = crypto.randomUUID()
+	const sync_session = (await request("offline/sync", "GET", undefined, other)).data.sync_session
+	const sync = async (op: object) => {
+		const payload = { user_id: 2, client_id, sync_session, operations: [op] }
+		return (await request("offline/sync", "POST", payload, other)).data.results[0]
+	}
+	const create = (user_id: number) => ({
+		id: crypto.randomUUID(), path: "/api/time-entries", method: "POST",
+		body: { user_id, project_id, started_at: "2026-03-20T09:00:00Z", ended_at: "2026-03-20T10:00:00Z" },
+	})
+	const own = create(2)
+	const first = await sync(own)
+	expect(first.status).toBe(200)
+	expect(await sync(own)).toEqual(first)
+	const path = "time-entries/" + first.result.id
+	expect((await request(path, "PATCH", { user_id: 1 })).status).toBe(200)
+	expect((await sync(own)).status).toBe(404)
+
+	expect((await request("users/2", "PATCH", { is_admin: true })).status).toBe(200)
+	const team = create(1)
+	const second = await sync(team)
+	expect(second.status).toBe(200)
+	const reassigned = "time-entries/" + second.result.id
+	expect((await request(reassigned, "PATCH", { user_id: 2 })).status).toBe(200)
+	expect((await request("users/2", "PATCH", { is_admin: false })).status).toBe(200)
+	expect((await request(reassigned, "GET", undefined, other)).status).toBe(200)
+	expect((await sync(team)).status).toBe(404)
+
+	const remove = { id: crypto.randomUUID(), path: "/api/" + reassigned, method: "DELETE", body: {} }
+	const receipt = await sync(remove)
+	expect(receipt.result).toEqual({ deleted: true, id: second.result.id })
+	expect(await sync(remove)).toEqual(receipt)
+	expect((await request(reassigned)).status).toBe(404)
 })
 
 test("location points enforce creator permissions, track sequences and detach on deletion", async () => {
@@ -796,10 +1173,10 @@ async function oauthPost(route: string, values: Record<string, string>, cookie =
 	})
 }
 
-async function register(redirect_uri = callback, forward = "") {
+async function register(redirect_uri = callback, forward = "", grant_types?: string[]) {
 	return fetch(base + "/oauth/register", {
 		method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": forward },
-		body: JSON.stringify({ client_name: "Test connector", redirect_uris: [redirect_uri] }),
+		body: JSON.stringify({ client_name: "Test connector", redirect_uris: [redirect_uri], grant_types }),
 	})
 }
 
@@ -827,11 +1204,11 @@ test("OAuth registration rate limits use only the trusted end of a configured pr
 	expect(existsSync(join(root, "bad.flexdb"))).toBe(false)
 })
 
-async function connection(scope?: string, cookie = owner) {
-	const res = await register()
+async function connection(scope?: string, cookie = owner, code_verifier = randomBytes(32).toString("base64url"), grantTypes?: string[]) {
+	const res = await register(callback, "", grantTypes)
 	expect(res.status).toBe(201)
-	const { client_id } = await res.json()
-	const code_verifier = randomBytes(32).toString("base64url")
+	const { client_id, grant_types } = await res.json()
+	if (grantTypes) expect(grant_types).toEqual(grantTypes)
 	const resource = base + "/mcp"
 	const params = new URLSearchParams({
 		client_id, resource, redirect_uri: callback, response_type: "code", state,
@@ -910,6 +1287,115 @@ test("OAuth discovery, registered callbacks, explicit session-bound consent, PKC
 	expect((await request("auth/connections")).data).toEqual([])
 })
 
+test("OAuth client grant types survive backup and restore, and code-only clients receive no refresh token", async () => {
+	const path = await setup()
+	const port = new URL(base).port
+	for (const types of [[], ["refresh_token"], ["authorization_code", "client_credentials"]]) {
+		expect((await register(callback, "", types)).status).toBe(400)
+	}
+	const pending = await connection("todos:read", owner, undefined, ["authorization_code"])
+	const normal = await connection("todos:read", owner, undefined, ["refresh_token", "authorization_code"])
+	await stop()
+	const restored = join(root, "restored.flexdb")
+	const backup = Bun.spawnSync(["dist/pupler-flex", "--backup", path, restored], { timeout: 5000 })
+	expect(backup.exitCode, backup.stderr.toString()).toBe(0)
+	await start(restored, {}, port)
+	for (const { approval, redeem, scopes } of [pending, normal]) {
+		const decision = await oauthPost("authorize", approval, owner, scopes)
+		const code = new URL(decision.headers.get("location")!).searchParams.get("code")!
+		const response = await oauthPost("token", { ...redeem, code })
+		expect(response.status).toBe(200)
+		const tokens = await response.json() as { access_token: string; refresh_token?: string }
+		expect((await rpc(tokens.access_token, "ping")).response.status).toBe(200)
+		const refresh = (token: string) => oauthPost("token", { grant_type: "refresh_token", client_id: redeem.client_id, refresh_token: token })
+		if (redeem === pending.redeem) {
+			expect(tokens.refresh_token).toBeUndefined()
+			expect((await refresh(tokens.access_token)).status).toBe(400)
+		} else {
+			expect(tokens.refresh_token).toBeString()
+			expect((await refresh(tokens.refresh_token!)).status).toBe(200)
+		}
+	}
+})
+
+test("PKCE validates the verifier length and alphabet even when its S256 challenge matches", async () => {
+	await setup()
+	for (const [verifier, valid] of [
+		["v".repeat(42), false], ["v".repeat(43), true], ["v".repeat(124) + ".~-_", true], ["v".repeat(129), false],
+		["v".repeat(42) + "=", false], ["+".repeat(43), false], ["v".repeat(21) + " " + "v".repeat(21), false], ["ä".repeat(43), false],
+	] as const) {
+		const { approval, redeem, scopes } = await connection("todos:read", owner, verifier)
+		const redirect = await oauthPost("authorize", approval, owner, scopes)
+		expect(redirect.status).toBe(303)
+		const code = new URL(redirect.headers.get("location")!).searchParams.get("code")!
+		const exchange = await oauthPost("token", { ...redeem, code })
+		expect(exchange.status).toBe(valid ? 200 : 400)
+		expect(await exchange.json()).toMatchObject(valid ? { token_type: "Bearer" } : { error: "invalid_grant" })
+	}
+})
+
+test("native OAuth deadlines survive restarts, expire independently and never extend on refresh", async () => {
+	const path = await setup()
+	const port = new URL(base).port
+	const fixture = join(root, "age-oauth")
+	const compiled = Bun.spawnSync([process.env.FLEXSCRIPT_COMPILER || "./flexscript/build/flexscript", "flex/tests/age-oauth.flex", "-o", fixture], {
+		env: { ...process.env, FLEXSCRIPT_LIB: join(import.meta.dir, "../../flexscript/libs") },
+	})
+	expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+	const copy = join(root, "oauth-test-copy.flexdb")
+	type Deadline = { expires: number; issued: boolean; kind: string }
+	const age = async (minutes: number) => {
+		await stop()
+		if (!existsSync(copy)) copyFileSync(path, copy)
+		const changed = Bun.spawnSync([fixture, String(minutes)], { cwd: root })
+		expect(changed.exitCode, changed.stderr.toString()).toBe(0)
+		await start(copy, {}, port)
+		return JSON.parse(changed.stdout.toString()) as { authorizations: Deadline[]; tokens: Deadline[]; uploads: Deadline[] }
+	}
+
+	const before = Date.now()
+	const auth = await connect("receipts:write")
+	const upload = await prepareImage(auth.access_token)
+	const pending = await connection("products:read")
+	const approved = await connection("products:read")
+	const decision = await oauthPost("authorize", approved.approval, owner, approved.scopes)
+	const code = new URL(decision.headers.get("location")!).searchParams.get("code")!
+	const after = Date.now()
+	const initial = await age(6)
+	const deadline = (value: number, minutes: number) => {
+		expect(value).toBeGreaterThanOrEqual(before + minutes * 60000)
+		expect(value).toBeLessThanOrEqual(after + minutes * 60000)
+	}
+	expect(initial.authorizations).toHaveLength(3)
+	for (const row of initial.authorizations) deadline(row.expires, row.issued ? 5 : 10)
+	deadline(initial.uploads[0]!.expires, 15)
+	deadline(initial.tokens.find(t => t.kind === "access")!.expires, 15)
+	const absolute = initial.tokens.find(t => t.kind === "refresh")!.expires
+	deadline(absolute, 30 * 24 * 60)
+	expect((await oauthPost("token", { ...approved.redeem, code })).status).toBe(400)
+	expect((await rpc(auth.access_token, "ping")).response.status).toBe(200)
+	const prompt = await fetch(pending.location, { headers: { Cookie: owner, Accept: "application/json" } })
+	expect(prompt.status).toBe(200)
+	const consent = await prompt.json() as { csrf: string }
+	const refresh = (refresh_token: string) => oauthPost("token", { grant_type: "refresh_token", client_id: auth.client_id, refresh_token })
+	const rotated = await refresh(auth.refresh_token)
+	expect(rotated.status).toBe(200)
+	const next = await rotated.json() as { refresh_token: string; access_token: string }
+
+	const middle = await age(5)
+	expect(middle.tokens.filter(t => t.kind === "refresh").map(t => t.expires)).toEqual([absolute - 360000, absolute - 360000])
+	expect((await oauthPost("authorize", { ...pending.approval, csrf: consent.csrf }, owner, pending.scopes)).status).toBe(400)
+	expect((await rpc(auth.access_token, "ping")).response.status).toBe(200)
+	await age(5)
+	expect((await rpc(auth.access_token, "ping")).response.status).toBe(401)
+	expect((await fetch(upload.upload_url, { method: "PUT", body: readFileSync("src/web/favicon.png") })).status).toBe(401)
+	expect((await rpc(next.access_token, "ping")).response.status).toBe(200)
+	await age(30 * 24 * 60)
+	expect((await rpc(next.access_token, "ping")).response.status).toBe(401)
+	expect((await refresh(next.refresh_token)).status).toBe(400)
+	expect((await request("auth/connections")).status).toBe(200)
+}, 30000)
+
 test("OAuth cancellation consumes approval and revocation survives a restart", async () => {
 	const path = await setup()
 	const { approval, scopes } = await connection()
@@ -960,7 +1446,12 @@ test("MCP SDK initialization, full tool catalog, authentication and live scope c
 	try {
 		await sdk.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), { requestInit: { headers: { Authorization: "Bearer " + access_token } } }))
 		const tools = (await sdk.listTools()).tools
-		expect(tools).toHaveLength(43)
+		expect(tools).toHaveLength(98)
+		const catalog = JSON.parse(readFileSync("flex/mcp/tools.json", "utf8"))
+		expect((await rpc(access_token, "tools/list")).result.tools).toEqual(catalog)
+		const scopes = new Set(tools.flatMap(t => (t._meta?.securitySchemes as { scopes: string[] }[]).flatMap(s => s.scopes)))
+		const metadata = await (await fetch(base + "/.well-known/oauth-protected-resource/mcp")).json() as { scopes_supported: string[] }
+		expect(scopes).toEqual(new Set(metadata.scopes_supported))
 		expect(tools.find(t => t.name === "delete_receipt")?.annotations?.destructiveHint).toBe(true)
 		const account = await sdk.callTool({ name: "get_account", arguments: {} })
 		expect(account.structuredContent).toMatchObject({ user: { username: credentials.username }, scopes: ["receipts:read"] })
@@ -1010,6 +1501,47 @@ test("MCP list roles, per-member hiding, paging, soft removal and sharing lifecy
 	await tool(a, "remove_shopping_list_member", { list_id, user_id: 2 })
 	await rejected(b, "get_shopping_list_item", { item_id })
 	expect((await tool(a, "delete_shopping_list", { list_id })).success).toBe(true)
+})
+
+test("list permissions follow the exact list and member across REST, MCP and offline changes", async () => {
+	await setup()
+	const other = await member()
+	const { access_token } = await connect("shopping_lists:read shopping_lists:write", other)
+	const list = async (label: string, role?: string) => {
+		const id = (await request("shopping-lists", "POST", { name: label })).data.id
+		const item = { name: label, quantity: 1, unit: "pcs", done: false, shopping_list_id: id }
+		const item_id = (await request("shopping-list-items", "POST", item)).data.id
+		if (role) expect((await request(`shopping-lists/${id}/members`, "POST", { username: "other", role })).status).toBe(201)
+		return { id, item_id }
+	}
+	const editable = await list("Editable", "editor")
+	const shared = await list("Shared", "viewer")
+	const hidden = await list("Private")
+	const read = (path: string) => request(path, "GET", undefined, other)
+	const path = (id: number) => "shopping-list-items/" + id
+	const snapshot = async () => (await read("offline/snapshot")).data.items.map((row: { id: number }) => row.id).sort((a: number, b: number) => a - b)
+	const client_id = crypto.randomUUID()
+	const sync_session = (await read("offline/sync")).data.sync_session
+	const change = (item: number) => ({ id: crypto.randomUUID(), method: "PATCH", path: "/api/" + path(item), body: { done: true } })
+	const sync = async (operations: object[]) => (await request("offline/sync", "POST", { user_id: 2, client_id, sync_session, operations }, other)).data.results
+	expect(await snapshot()).toEqual([editable.item_id, shared.item_id])
+	expect((await read(path(hidden.item_id))).status).toBe(404)
+	expect((await tool(access_token, "get_shopping_list_item", { item_id: shared.item_id })).name).toBe("Shared")
+	await rejected(access_token, "update_shopping_list_item", { item_id: shared.item_id, changes: { done: true } })
+	const edits = [change(editable.item_id), change(shared.item_id), change(hidden.item_id)]
+	expect((await sync(edits)).map((row: { status: number }) => row.status)).toEqual([200, 403, 404])
+	expect((await sync([edits[0]!]))[0].result.id).toBe(editable.item_id)
+	expect((await request(path(editable.item_id))).data.done).toBe(true)
+	expect((await request(path(shared.item_id))).data.done).toBe(false)
+	expect((await request(path(hidden.item_id))).data.done).toBe(false)
+	expect((await request(`shopping-lists/${editable.id}/members/2`, "DELETE")).status).toBe(204)
+	expect(await snapshot()).toEqual([shared.item_id])
+	expect((await read(path(editable.item_id))).status).toBe(404)
+	await rejected(access_token, "get_shopping_list_item", { item_id: editable.item_id })
+	expect((await sync([change(editable.item_id)]))[0].status).toBe(404)
+	const replay = (await sync([edits[0]!]))[0]
+	expect(replay.status).toBe(404)
+	expect(replay).not.toHaveProperty("result")
 })
 
 test("MCP inventory, partial and full consumption, nested containers, cycle prevention and detachment", async () => {
@@ -1112,6 +1644,604 @@ test("MCP image transport handles the full 10 MiB without exceeding the JSON buf
 	await oauthPost("revoke", { client_id, token: access_token })
 	expect((await fetch(pending.upload_url, { method: "PUT", body: bytes.subarray(0, 40) })).status).toBe(401)
 }, 15000)
+
+test("the packaged worker caches only public shell assets and never intercepts data requests", async () => {
+	await start()
+	const script = await fetch(base + "/service-worker.js")
+	expect(script.status).toBe(200)
+	const handlers = new Map<string, (event: any) => void>()
+	const assets = new Set<string>()
+	const removed: string[] = []
+	const cache = {
+		async addAll(requests: Request[]) {
+			for (const request of requests) {
+				const url = new URL(request.url)
+				expect(url.origin).toBe(base)
+				expect(request.redirect).toBe("error")
+				expect(url.pathname.startsWith("/api/")).toBe(false)
+				const response = await fetch(request)
+				expect(response.status).toBe(200)
+				await response.arrayBuffer()
+				assets.add(url.pathname)
+			}
+		},
+		match: (path: string) => assets.has(path) ? path : undefined,
+	}
+	let active = ""
+	const worker = {
+		location: new URL(base),
+		addEventListener: (name: string, handler: (event: any) => void) => handlers.set(name, handler),
+		skipWaiting() {},
+		clients: { claim() {} },
+		caches: {
+			open: (key: string) => {
+				active = key
+				return cache
+			},
+			keys: () => [active, "pupler-flex-shell-old", "another-app-shell-test"],
+			delete: (key: string) => { removed.push(key) },
+		},
+		fetch: async () => { throw new TypeError("Disconnected") },
+	}
+	// Execute the bundled classic worker in isolation with a transport fixture.
+	// Bun 1.3.11 always reads Request.credentials as "include". Check the
+	// construction options, then exercise the actual anonymous fetch.
+	class ShellRequest extends Request {
+		constructor(url: URL, options: RequestInit) {
+			expect(options.credentials).toBe("omit")
+			super(url, options)
+		}
+	}
+	new Function("self", "Request", await script.text())(worker, ShellRequest)
+	for (const name of ["install", "activate"]) {
+		let pending: Promise<void> | undefined
+		handlers.get(name)!({ waitUntil: (task: Promise<void>) => { pending = task } })
+		await pending
+	}
+	expect(removed).toEqual(["pupler-flex-shell-old"])
+	const dispatch = async (path: string, mode = "navigate", method = "GET") => {
+		let value: Promise<string> | undefined
+		const request = { url: new URL(path, base).href, mode, method }
+		handlers.get("fetch")!({ request, respondWith: (response: Promise<string>) => { value = response } })
+		return value
+	}
+	for (const file of ["sync", "sync-decisions", "sync-store"]) {
+		const path = "/flexscript/libs/monolith/" + file + ".js"
+		expect(await dispatch(path, "cors")).toBe(path)
+	}
+	expect(await dispatch("/time/weekly")).toBe("/offline")
+	expect(await dispatch("/shoppinglist")).toBe("/offline")
+	expect(await dispatch("/api/offline/snapshot")).toBeUndefined()
+	expect(await dispatch("/api/offline/sync", "cors", "POST")).toBeUndefined()
+	expect(await dispatch("/login")).toBeUndefined()
+	expect(await dispatch("https://example.invalid/time")).toBeUndefined()
+	expect(await dispatch("/device-model.js?private=1", "cors")).toBeUndefined()
+})
+
+function deviceStore(platform: { indexedDB: IDBFactory, navigator: { onLine: boolean } }, transport: (path: string, body?: any) => Promise<any>) {
+	return createSyncStore({ name: "test-sync", model: deviceModel, request: transport, platform, interval: 0 })
+}
+
+async function deviceTransport(path: string, body?: object, cookie = owner) {
+	const response = await request("offline/" + path, body ? "POST" : "GET", body, cookie)
+	if (response.status !== 200) throw new Error("Sync request failed with " + response.status)
+	return response.data
+}
+
+test("offline switching, editing the closed timer and stopping its successor drain on one device", async () => {
+	await setup()
+	const project_id = (await request("projects", "POST", { name: "Trial" })).data.id
+	const first = { project_id, description: "A", started_at: "2026-03-20T10:00:00.000Z" }
+	const second = { project_id, description: "B", started_at: "2026-03-20T11:00:00.000Z" }
+	const end = "2026-03-20T12:00:00.000Z"
+	const account = (await deviceTransport("snapshot")).account
+	for (const alreadyRunning of [true, false]) {
+		const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+		const statuses: number[] = []
+		const device = deviceStore(platform, async (path, body) => {
+			const response = await deviceTransport(path, body)
+			if (body) statuses.push(response.results[0].status)
+			return response
+		})
+		const running = alreadyRunning && (await request("time-entries/start", "POST", { ...first, user_id: 1 })).data
+		await device.start(account, () => {})
+		platform.navigator.onLine = false
+		const a = alreadyRunning ? running.id : (await device.save("/api/time-entries/start", "POST", first)).local_id
+		const b = await device.save("/api/time-entries/start", "POST", second)
+		const entries = viewOf(await device.readState()).entries
+		const previous = entries.find((row: any) => row.id === a)
+		expect(previous.ended_at).toBe(second.started_at)
+		await device.save("/api/time-entries/" + a, "PATCH", { ...first, ended_at: previous.ended_at, description: "Edited A" })
+		await device.save("/api/time-entries/" + b.local_id + "/stop", "POST", { ended_at: end })
+		platform.navigator.onLine = true
+		await device.sync()
+		const state = await device.readState()
+		device.close()
+		expect(statuses).toEqual(alreadyRunning ? [200, 200, 200] : [200, 200, 200, 200])
+		expect(state.queue).toHaveLength(0)
+		const rows = (await deviceTransport("snapshot")).entries
+		expect(rows.some((row: any) => !row.ended_at)).toBe(false)
+		expect(rows.filter((row: any) => row.description === "Edited A" && row.ended_at === second.started_at)).toHaveLength(alreadyRunning ? 1 : 2)
+		expect(rows.filter((row: any) => row.description === "B" && row.ended_at === end)).toHaveLength(alreadyRunning ? 1 : 2)
+		for (const row of rows) expect(state.snapshot.entries.find((r: any) => r.id === row.id)).toMatchObject(row)
+	}
+})
+
+test("a lost switch response restores the stopped row's own version when the clock moves backwards", async () => {
+	const target = temporary()
+	const source = join(root, "future-version.sqlite")
+	migrateDatabase(source)
+	const sqlite = new Database(source)
+	const startA = new Date(-3000).toISOString()
+	const before = "2099-01-01T00:00:00.000Z"
+	const after = "2099-01-01T00:00:00.001Z"
+	sqlite.run("INSERT INTO users (id,name,username,password_hash,is_admin,created_at,updated_at) VALUES (1,?,?,?,1,?,?)", [credentials.name, credentials.username, await Bun.password.hash(credentials.password), startA, startA])
+	sqlite.run("INSERT INTO projects(id,name,color,created_at,updated_at) VALUES (1,'Trial','#abcdef',?,?)", [startA, startA])
+	sqlite.run("INSERT INTO time_entries(id,user_id,project_id,started_at,created_at,updated_at) VALUES (1,1,1,?,?,?)", [startA, startA, before])
+	sqlite.close()
+	expect(Bun.spawnSync(["dist/pupler-import", source, target]).exitCode).toBe(0)
+	await start(target)
+	owner = (await request("auth/login", "POST", credentials)).cookie
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	const account = (await deviceTransport("snapshot")).account
+	const sent: any[] = []
+	const transport = async (path: string, body?: any) => {
+		const response = await deviceTransport(path, body)
+		if (body) {
+			sent.push(body)
+			if (sent.length === 1) {
+				platform.navigator.onLine = false
+				throw new TypeError("Reply lost after commit")
+			}
+		}
+		return response
+	}
+	const device = deviceStore(platform, transport)
+	await device.start(account, () => {})
+	platform.navigator.onLine = false
+	const startB = new Date(-1).toISOString()
+	const b = await device.save("/api/time-entries/start", "POST", { project_id: 1, started_at: startB })
+	await device.save("/api/time-entries/1", "PATCH", { description: "First edit" })
+	await device.save("/api/time-entries/1", "PATCH", { description: "Second edit" })
+	await device.save("/api/time-entries/" + b.local_id + "/stop", "POST", { ended_at: new Date(0).toISOString() })
+	platform.navigator.onLine = true
+	await device.sync()
+	expect((await device.readState()).queue).toHaveLength(4)
+	device.close()
+	await stop()
+	await start(target)
+	expect((await request("time-entries/1")).data).toMatchObject({ ended_at: startB, updated_at: after })
+	const running = (await request("time-entries/2")).data
+	expect(running.updated_at).not.toBe(after)
+	platform.navigator.onLine = true
+	const reopened = deviceStore(platform, transport)
+	await reopened.start(undefined, () => {})
+	const state = await reopened.readState()
+	reopened.close()
+	expect(state.queue).toHaveLength(0)
+	expect(sent).toHaveLength(5)
+	expect(sent[1]).toEqual(sent[0])
+	expect(sent[2].operations[0].expected_updated_at).toBe(after)
+	expect(sent[3].operations[0].expected_updated_at).toBe("2099-01-01T00:00:00.002Z")
+	expect(sent[4].operations[0].expected_updated_at).toBe(running.updated_at)
+	expect((await request("time-entries/1")).data).toMatchObject({ description: "Second edit", updated_at: "2099-01-01T00:00:00.003Z" })
+	expect((await request("time-entries/2")).data.ended_at).toBe(new Date(0).toISOString())
+	expect((await request("time-report?range=all")).data.total_seconds).toBe(3)
+})
+
+test("a retried switch uses its committed stop revision and cannot overwrite a later edit", async () => {
+	const path = await setup()
+	const project_id = (await request("projects", "POST", { name: "Trial" })).data.id
+	const a = (await request("time-entries/start", "POST", { user_id: 1, project_id, started_at: "2026-03-20T10:00:00Z" })).data
+	const state = newState(await deviceTransport("snapshot"))
+	const startB = enqueue(state, "/api/time-entries/start", "POST", { project_id }, "2026-03-20T11:00:00Z")
+	enqueue(state, "/api/time-entries/" + a.id, "PATCH", { description: "Offline" })
+	enqueue(state, "/api/time-entries/" + startB.local_id + "/stop", "POST", {}, "2026-03-20T12:00:00Z")
+	const session = (await deviceTransport("sync")).sync_session
+	const sent = attempt(state, session)
+	const first = (await deviceTransport("sync", sent)).results[0]
+	const closed = (await request("time-entries/" + a.id)).data
+	expect(closed.ended_at).toBe("2026-03-20T11:00:00.000Z")
+	expect(closed.updated_at).not.toBe(a.updated_at)
+	const other = await request("time-entries/" + a.id, "PATCH", { description: "Other device" })
+	expect(other.status).toBe(200)
+	expect(other.data.updated_at).not.toBe(closed.updated_at)
+	await stop()
+	await start(path)
+	const retry = attempt(state, crypto.randomUUID())
+	expect(retry).toEqual(sent)
+	const replay = (await deviceTransport("sync", retry)).results[0]
+	expect(replay).toEqual(first)
+	expect(acknowledge(state, replay)).toBe(1)
+	expect(state.snapshot.entries.find((row: any) => row.id === a.id).updated_at).toBe(closed.updated_at)
+	const edit = attempt(state, session)
+	expect(edit.operations[0].expected_updated_at).toBe(closed.updated_at)
+	const conflict = (await deviceTransport("sync", edit)).results[0]
+	expect(conflict.status).toBe(409)
+	expect(acknowledge(state, conflict)).toBe(-1)
+	expect(nextChange(state)).toBeUndefined()
+	expect((await request("time-entries/" + a.id)).data.description).toBe("Other device")
+	expect((await request("time-entries")).data).toHaveLength(2)
+})
+
+test("an IndexedDB outbox recovers the exact request after a lost reply and a killed server", async () => {
+	const path = await setup()
+	const account = (await deviceTransport("snapshot")).account
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	let sent = ""
+	let persisted = ""
+	const device = deviceStore(platform, async (path, body) => {
+		if (!body) return deviceTransport(path)
+		sent = JSON.stringify(body)
+		const pending = await device.readState()
+		persisted = JSON.stringify(pending.queue[0].attempt)
+		await deviceTransport(path, body)
+		throw new TypeError("Dropped reply after commit")
+	})
+	await device.start(account, () => {})
+	platform.navigator.onLine = false
+	const list = await device.save("/api/shopping-lists", "POST", { name: "Picnic" })
+	await device.save("/api/shopping-list-items", "POST", { name: "Buns", shopping_list_id: list.local_id })
+	const pending = await device.readState()
+	expect(pending.snapshot.lists).toHaveLength(1)
+	expect(viewOf(pending).items[0].shopping_list_id).toBe(list.local_id)
+	platform.navigator.onLine = true
+	await device.sync()
+	expect(sent).not.toBe("")
+	expect(persisted).toBe(sent)
+	expect((await device.readState()).queue).toHaveLength(2)
+	device.close()
+
+	server!.kill("SIGKILL")
+	await server!.exited
+	server = undefined
+	await start(path)
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+	const delivered: string[] = []
+	const reopened = deviceStore(platform, async (path, body) => {
+		if (body) delivered.push(JSON.stringify(body))
+		return deviceTransport(path, body)
+	})
+	await reopened.start(undefined, () => {})
+	expect(delivered).toHaveLength(2)
+	expect(delivered[0]).toBe(sent)
+	expect(JSON.parse(delivered[1]!).operations[0].body.shopping_list_id).toBe(2)
+	const saved = await reopened.readState()
+	expect(saved.queue).toHaveLength(0)
+	expect(saved.snapshot.items).toMatchObject([{ id: 1, name: "Buns", shopping_list_id: 2 }])
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+	expect((await request("shopping-list-items")).data).toHaveLength(1)
+	reopened.close()
+})
+
+test("a version 1 outbox keeps an uncertain old attempt and still sends an independent first attempt", async () => {
+	await setup()
+	const snapshot = await deviceTransport("snapshot")
+	const client_id = crypto.randomUUID()
+	const operation = {
+		id: crypto.randomUUID(), path: "/api/shopping-lists", method: "POST", body: { name: "Uncertain" },
+		local_id: -1, expected_running_id: null, expected_updated_at: null, base_operation_id: null,
+	}
+	const frozen = { account: snapshot.account, user_id: snapshot.user.id, client_id, sync_session: crypto.randomUUID(), operations: [operation] }
+	const time = "2026-03-01T10:00:00Z"
+	const timer = {
+		...operation, id: crypto.randomUUID(), path: "/api/time-entries/start", body: { started_at: time },
+		time, title: "Start", local_id: -2,
+	}
+	// The previous client saved neither a revision nor an activation token.
+	const legacy = { snapshot, client: client_id, next: -3, queue: [{ ...operation, time, title: "Uncertain", attempt: frozen }, timer], error: "" }
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: false } }
+	await new Promise<void>((resolve, reject) => {
+		const open = platform.indexedDB.open("test-sync", 1)
+		open.onupgradeneeded = () => open.result.createObjectStore("data")
+		open.onerror = () => reject(open.error)
+		open.onsuccess = () => {
+			const tx = open.result.transaction("data", "readwrite")
+			tx.objectStore("data").put(snapshot.account, "active")
+			tx.objectStore("data").put(legacy, snapshot.account)
+			tx.onabort = () => reject(tx.error)
+			tx.oncomplete = () => {
+				open.result.close()
+				resolve()
+			}
+		}
+	})
+	const sent: any[] = []
+	const store = deviceStore(platform, async (path, body) => {
+		if (body) sent.push(body)
+		return deviceTransport(path, body)
+	})
+	await store.start(undefined, () => {})
+	expect(await store.readState()).toEqual(legacy)
+	expect(viewOf(await store.readState()).lists).toHaveLength(2)
+	platform.navigator.onLine = true
+	await store.sync()
+	const state = await store.readState()
+	expect(state.client).toBe(client_id)
+	expect(state.next).toBe(-3)
+	expect(state.queue).toHaveLength(1)
+	expect(state.queue[0].error).toBeTruthy()
+	expect(state.queue[0].attempt).toEqual(frozen)
+	expect(sent[0]).toEqual(frozen)
+	expect(sent[1].operations[0].id).toBe(timer.id)
+	expect(viewOf(state).lists).toEqual(snapshot.lists)
+	expect(viewOf(state).entries).toMatchObject([{ id: 1 }])
+	await store.retry()
+	expect(sent).toHaveLength(3)
+	expect(sent[2]).toEqual(frozen)
+	expect((await request("shopping-lists")).data).toMatchObject(snapshot.lists)
+	expect((await request("time-entries")).data).toHaveLength(1)
+	await store.discard()
+	expect((await store.readState()).queue).toHaveLength(0)
+	expect((await store.readState()).snapshot).toEqual({ ...await deviceTransport("snapshot"), saved_at: expect.any(String) })
+	store.close()
+})
+
+test("discard after a stale edit reloads the winning version and never sends its dependent", async () => {
+	await setup()
+	const snapshot = await deviceTransport("snapshot")
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	const sent: any[] = []
+	const store = deviceStore(platform, async (path, body) => {
+		if (body) sent.push(body)
+		return deviceTransport(path, body)
+	})
+	await store.start(snapshot.account, () => {})
+	platform.navigator.onLine = false
+	const path = "/api/shopping-lists/" + snapshot.lists[0].id
+	await store.save(path, "PATCH", { name: "First" })
+	await store.save(path, "PATCH", { name: "Second" })
+	expect(viewOf(await store.readState()).lists[0].name).toBe("Second")
+	expect((await request(path.slice(5), "PATCH", { name: "Winner" })).status).toBe(200)
+	platform.navigator.onLine = true
+	await store.sync()
+	expect(sent).toHaveLength(1)
+	const failed = await store.readState()
+	expect(failed.queue).toHaveLength(2)
+	expect(failed.queue[0].error).toBeTruthy()
+	expect(failed.queue[1].attempt).toBeUndefined()
+	expect(viewOf(failed).lists).toEqual(snapshot.lists)
+	await store.retry()
+	expect(sent).toHaveLength(2)
+	expect(sent[1]).toEqual(sent[0])
+	await store.discard()
+	const fresh = await store.readState()
+	expect(fresh.queue).toHaveLength(0)
+	expect(fresh.snapshot.lists[0].name).toBe("Winner")
+	expect(fresh.snapshot.lists).toEqual((await deviceTransport("snapshot")).lists)
+	store.close()
+})
+
+test("an account change invalidates the old tab and a login-page logout notifies other tabs", async () => {
+	await setup()
+	const other = await member()
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true }, BroadcastChannel }
+	const first = deviceStore(platform, deviceTransport)
+	const second = deviceStore(platform, (path, body) => deviceTransport(path, body, other))
+	const login = deviceStore(platform, deviceTransport)
+	const switched = Promise.withResolvers<boolean>()
+	const cleared = Promise.withResolvers<boolean>()
+	const account = (await deviceTransport("snapshot")).account
+	const next = (await deviceTransport("snapshot", undefined, other)).account
+	try {
+		await first.start(account, (state: unknown) => { if (!state) switched.resolve(true) })
+		await second.start(next, (state: unknown) => { if (!state) cleared.resolve(true) })
+		expect(await Promise.race([switched.promise, Bun.sleep(1000)])).toBe(true)
+		await first.deactivate()
+		expect(await second.activeAccount()).toBe(next)
+		// Login may be loaded in a new tab without ever calling start.
+		await login.deactivate()
+		expect(await Promise.race([cleared.promise, Bun.sleep(1000)])).toBe(true)
+		expect(await second.activeAccount()).toBeUndefined()
+		expect(await second.readState()).toBeUndefined()
+	} finally {
+		first.close()
+		second.close()
+		login.close()
+	}
+})
+
+test("Web Locks serialize account sends and an aborted device write sends nothing", async () => {
+	await setup()
+	const account = (await deviceTransport("snapshot")).account
+	const pending: string[] = []
+	let tail = Promise.resolve()
+	const locks = {
+		request(name: string, run: () => Promise<void>) {
+			pending.push(name)
+			tail = tail.then(run)
+			return tail
+		},
+	}
+	let abortNext = false
+	const indexedDB = new IDBFactory()
+	const open = indexedDB.open.bind(indexedDB)
+	// Abort just this factory's next write transaction after it queues put.
+	indexedDB.open = (...args) => {
+		const opening = open(...args)
+		opening.addEventListener("success", () => {
+			const db = opening.result
+			const transaction = db.transaction.bind(db)
+			db.transaction = (...args) => {
+				const tx = transaction(...args)
+				if (abortNext && tx.mode === "readwrite") {
+					abortNext = false
+					const store = tx.objectStore("data")
+					const put = store.put.bind(store)
+					store.put = (...args) => {
+						const writing = put(...args)
+						writing.addEventListener("success", () => tx.abort())
+						return writing
+					}
+				}
+				return tx
+			}
+		})
+		return opening
+	}
+	const platform = { indexedDB, navigator: { onLine: true, locks } }
+	let sent = 0
+	const transport = async (path: string, body?: any) => {
+		if (body) sent++
+		return deviceTransport(path, body)
+	}
+	const tabs = [deviceStore(platform, transport), deviceStore(platform, transport)]
+	try {
+		for (const tab of tabs) await tab.start(account, () => {})
+		abortNext = true
+		await expect(tabs[0]!.save("/api/shopping-lists", "POST", { name: "Aborted" })).rejects.toThrow()
+		expect((await tabs[1]!.readState()).queue).toHaveLength(0)
+		expect(sent).toBe(0)
+		platform.navigator.onLine = false
+		await tabs[0]!.save("/api/shopping-lists", "POST", { name: "Sent" })
+		pending.length = 0
+		platform.navigator.onLine = true
+		await Promise.all(tabs.map(tab => tab.sync()))
+		expect(sent).toBe(1)
+		expect(pending).toEqual(["test-sync-" + account, "test-sync-" + account])
+		expect((await request("shopping-lists")).data.map((row: any) => row.name).sort()).toEqual(["Sent", "Shopping"])
+	} finally {
+		for (const tab of tabs) tab.close()
+	}
+})
+
+test("a full session can rotate between the first attempts of two dependent writes", async () => {
+	const account = "one"
+	const snapshot = { account, user: { id: 1 }, lists: [], items: [], entries: [] }
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	const sessions = [crypto.randomUUID(), crypto.randomUUID()]
+	const sent: any[] = []
+	// A one-slot test server makes the next discovery rotate. A frozen ID
+	// may never be moved to a new session to recover from a conflict.
+	const store = deviceStore(platform, async (path, body) => {
+		if (path === "snapshot") return snapshot
+		if (!body) return { sync_session: sessions[sent.length] }
+		const current = body.sync_session === sessions[sent.length]
+		const operation = body.operations[0]
+		sent.push(body)
+		const result = { ...operation.body, id: sent.length, role: "editor" }
+		return { results: [{ id: operation.id, status: current ? 200 : 409, result }] }
+	})
+	try {
+		await store.start(account, () => {})
+		platform.navigator.onLine = false
+		const list = await store.save("/api/shopping-lists", "POST", { name: "Travel" })
+		await store.save("/api/shopping-list-items", "POST", { shopping_list_id: list.local_id, name: "Coffee" })
+		platform.navigator.onLine = true
+		await store.sync()
+		expect(sent.map(body => body.sync_session)).toEqual(sessions)
+		expect(sent[1].operations[0].body.shopping_list_id).toBe(1)
+		expect((await store.readState()).queue).toHaveLength(0)
+	} finally {
+		store.close()
+	}
+})
+
+test("an MCP project merge makes an older queued timer edit stale", async () => {
+	await setup()
+	const { access_token } = await connect("time:write projects:write")
+	const source_id = (await request("projects", "POST", { name: "From" })).data.id
+	const target_id = (await request("projects", "POST", { name: "To" })).data.id
+	const entry = (await request("time-entries/start", "POST", { user_id: 1, project_id: source_id, description: "Original" })).data
+	const snapshot = await deviceTransport("snapshot")
+	const state = newState(snapshot)
+	enqueue(state, "/api/time-entries/" + entry.id, "PATCH", { description: "Old edit" })
+	await tool(access_token, "merge_projects", { source_id, target_id })
+	const current = (await request("time-entries/" + entry.id)).data
+	expect(current.project_id).toBe(target_id)
+	expect(Date.parse(current.updated_at)).toBeGreaterThan(Date.parse(entry.updated_at))
+	const session = (await deviceTransport("sync")).sync_session
+	const reply = (await deviceTransport("sync", attempt(state, session))).results[0]
+	expect(reply.status).toBe(409)
+	expect(acknowledge(state, reply)).toBe(-1)
+	expect((await request("time-entries/" + entry.id)).data.description).toBe("Original")
+})
+
+test("two tabs without Web Locks send the same frozen operation and ignore a stale refresh", async () => {
+	await setup()
+	const account = (await deviceTransport("snapshot")).account
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	const fetching = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	const bothSent = Promise.withResolvers<void>()
+	const copies: string[] = []
+	let delay = false
+	const transport = async (path: string, body?: object) => {
+		if (body) {
+			copies.push(JSON.stringify(body))
+			if (copies.length === 2) bothSent.resolve()
+			await bothSent.promise
+		}
+		const response = await deviceTransport(path, body)
+		if (delay && path === "snapshot") {
+			fetching.resolve()
+			await release.promise
+		}
+		return response
+	}
+	const tabs = [deviceStore(platform, transport), deviceStore(platform, transport)] as const
+	for (const tab of tabs) await tab.start(account, () => {})
+	delay = true
+	const refresh = tabs[0].refreshSnapshot()
+	await fetching.promise
+	platform.navigator.onLine = false
+	await tabs[1].save("/api/shopping-lists", "POST", { name: "Train" })
+	platform.navigator.onLine = true
+	await Promise.all(tabs.map(tab => tab.sync()))
+	release.resolve()
+	await refresh
+	expect(copies).toHaveLength(2)
+	expect(copies[1]).toBe(copies[0])
+	for (const tab of tabs) {
+		const state = await tab.readState()
+		expect(state.queue).toHaveLength(0)
+		expect(state.snapshot.lists).toHaveLength(2)
+		tab.close()
+	}
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+})
+
+test("an old tab cannot acknowledge into a later activation of the same account", async () => {
+	await setup()
+	const other = await member()
+	const platform = { indexedDB: new IDBFactory(), navigator: { onLine: true } }
+	const account = (await deviceTransport("snapshot")).account
+	const second = (await deviceTransport("snapshot", undefined, other)).account
+	const sent = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	const old = deviceStore(platform, async (path, body) => {
+		const result = await deviceTransport(path, body)
+		if (body) {
+			sent.resolve()
+			await release.promise
+		}
+		return result
+	})
+	await old.start(account, () => {})
+	await old.save("/api/shopping-lists", "POST", { name: "Private" })
+	await sent.promise
+	const switched = deviceStore(platform, (path, body) => deviceTransport(path, body, other))
+	await switched.start(second, () => {})
+	expect((await switched.readState()).snapshot.lists).toHaveLength(0)
+	await switched.deactivate()
+	switched.close()
+	platform.navigator.onLine = false
+	const fresh = deviceStore(platform, deviceTransport)
+	await fresh.start(account, () => {})
+	release.resolve()
+	await old.sync()
+	expect(await old.readState()).toBeUndefined()
+	await expect(old.save("/api/shopping-lists", "POST", { name: "Stale" })).rejects.toThrow()
+	expect((await fresh.readState()).queue).toHaveLength(1)
+	platform.navigator.onLine = true
+	await fresh.sync()
+	expect((await fresh.readState()).queue).toHaveLength(0)
+	expect((await request("shopping-lists")).data).toHaveLength(2)
+	await fresh.deactivate()
+	expect(await fresh.activeAccount()).toBeUndefined()
+	old.close()
+	fresh.close()
+})
 
 test("device queue confirms dependencies, persists exact retries and isolates accounts", async () => {
 	await setup()

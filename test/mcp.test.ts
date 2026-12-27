@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { Database } from "bun:sqlite"
-import { createHash } from "node:crypto"
+import { mcpTestHelpers } from "./support/mcp"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -12,61 +11,8 @@ import { receiptTotals } from "../src/mcp/receipts"
 const bunTest = nativeServer ? test.skip : test
 let server: TestServer
 afterEach(async () => { await server?.close() })
-const hash = (value: string) => createHash("sha256").update(value).digest("hex")
+const { hash, sql, postForm, client, registerClient, pendingAuthorization, approve, connect, rpc, tool } = mcpTestHelpers(() => server)
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64")
-const sql = <T>(action: (db: Database) => T) => {
-	const db = new Database(server.dbPath)
-	try { return action(db) } finally { db.close() }
-}
-const postForm = (path: string, values: Record<string, string>, extraHeaders: Record<string, string> = {}) => fetch(`${server.baseUrl}${path}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...extraHeaders }, body: new URLSearchParams(values), redirect: "manual" })
-const client = async () => {
-	const response = await fetch(`${server.baseUrl}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: "Receipt test", redirect_uris: ["http://127.0.0.1:43123/callback"], token_endpoint_auth_method: "none" }) })
-	expect(response.status).toBe(201)
-	return response.json() as Promise<{ client_id: string; redirect_uris: string[] }>
-}
-const registerClient = (forwardedFor: string) => fetch(`${server.baseUrl}/oauth/register`, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": forwardedFor }, body: JSON.stringify({ client_name: "Rate test", redirect_uris: ["http://127.0.0.1:43123/callback"] }) })
-const pendingAuthorization = async (scope = "receipts:read receipts:write products:read products:write", cookie = server.sessionCookie) => {
-	const registered = await client()
-	const verifier = "v".repeat(43)
-	const values = { response_type: "code", client_id: registered.client_id, redirect_uri: registered.redirect_uris[0]!, resource: `${server.baseUrl}/mcp`, scope, state: "state-for-test", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") }
-	const start = await fetch(`${server.baseUrl}/oauth/authorize?${new URLSearchParams(values)}`, { redirect: "manual" })
-	expect(start.status).toBe(303)
-	const location = start.headers.get("location")!
-	const request = new URL(location, server.baseUrl).searchParams.get("request")!
-	const consent = await fetch(`${server.baseUrl}${location}`, { headers: { Cookie: cookie, Accept: nativeServer ? "application/json" : "text/html" }, redirect: "manual" })
-	expect(consent.status).toBe(200)
-	if (nativeServer) {
-		const { csrf } = await consent.json() as { csrf: string }
-		return { ...values, verifier, request, csrf, cookie }
-	}
-	await consent.body?.cancel()
-	// Provision the one-time form secret directly; test API behavior, not rendered HTML.
-	const csrf = "test-form-secret"
-	sql(db => db.query("UPDATE oauth_authorizations SET csrf_hash = ? WHERE id = ?").run(hash(csrf), request))
-	return { ...values, verifier, request, csrf, cookie }
-}
-const approve = async (pending: Awaited<ReturnType<typeof pendingAuthorization>>, decision = "allow", scope = pending.scope) => {
-	const body = new URLSearchParams({ request: pending.request, csrf: pending.csrf, decision })
-	for (const permission of scope.split(" ")) body.append("scope", permission)
-	return fetch(`${server.baseUrl}/oauth/authorize`, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: pending.cookie, Origin: server.baseUrl }, body })
-}
-const connect = async (scope?: string, cookie?: string) => {
-	const pending = await pendingAuthorization(scope, cookie)
-	const approval = await approve(pending)
-	expect(approval.status).toBe(303)
-	const callback = new URL(approval.headers.get("location")!)
-	expect(callback.searchParams.get("state")).toBe("state-for-test")
-	expect(callback.searchParams.get("iss")).toBe(server.baseUrl)
-	const exchange = { grant_type: "authorization_code", code: callback.searchParams.get("code")!, client_id: pending.client_id, redirect_uri: pending.redirect_uri, resource: pending.resource, code_verifier: pending.verifier }
-	const response = await postForm("/oauth/token", exchange)
-	expect(response.status).toBe(200)
-	return { ...await response.json() as { access_token: string; refresh_token: string; scope: string }, client_id: pending.client_id, exchange }
-}
-const rpc = async (token: string, method: string, params: unknown) => {
-	const response = await fetch(`${server.baseUrl}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })
-	return { response, body: await response.json() as any }
-}
-const tool = (token: string, name: string, args: unknown = {}) => rpc(token, "tools/call", { name, arguments: args })
 const receiptInput = (key: string = crypto.randomUUID()) => ({ store_name: "Test shop", purchased_at: "2026-09-26T12:30:00Z", currency: "EUR", total_amount: 5, idempotency_key: key, lines: [{ new_product: { name: "Milk", category: "food", default_unit: "pcs", is_perishable: true }, quantity: 2, unit: "pcs", unit_price: 2.5, line_total: 5 }] })
 
 const flourReferences = async (other: string) => {
@@ -145,6 +91,36 @@ bunTest("OAuth rejects wrong redirects, PKCE, resource, consent forgery, code re
 	const denied = await approve(await pendingAuthorization(), "deny")
 	expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied")
 	expect((await fetch(`${server.baseUrl}/mcp`, { headers: { Cookie: server.sessionCookie } })).status).toBe(401)
+}, 20000)
+
+test("receipt totals round weighted products once at currency precision", async () => {
+	server = await TestServer.start()
+	const { access_token } = await connect()
+	for (const [quantity, unit_price, expected] of [
+		[0.0001, 49.9982, 0], [0.001, 4.9997, 0], [0.0001, -49.9968, 0],
+		[0.419, 2.4463, 1.02], [0.419, -2.4463, -1.02], [0.419, 2.4464, 1.03],
+		[1, 1.004988, 1], [0.000001, 1000000, 1], [1000000, 0.000001, 1],
+	] as const) {
+		const input = receiptInput()
+		// 0.419 × 2.4463 is 1.0249997. Rounding to six decimal places first changes the nearest cent.
+		const line = { new_product: { ...input.lines[0]!.new_product, name: "Flour", default_unit: "kg" }, quantity, unit: "kg", unit_price }
+		const result = await tool(access_token, "create_receipt", { ...input, total_amount: expected, lines: [line] })
+		const receipt = result.body.result.structuredContent
+		expect(receipt.totals).toMatchObject({ calculated_total: expected, difference: 0, warnings: [] })
+		const saved = await tool(access_token, "get_receipt", { receipt_id: receipt.id })
+		expect(saved.body.result.structuredContent.totals).toEqual(receipt.totals)
+	}
+}, 20000)
+
+test("matching purchase and discount cancel at each currency precision", async () => {
+	server = await TestServer.start()
+	const { access_token } = await connect()
+	for (const currency of ["JPY", "EUR", "KWD", "CLF"]) {
+		const input = receiptInput()
+		const lines = [1, -1].map(sign => ({ new_product: { ...input.lines[0]!.new_product, name: sign > 0 ? "Purchase" : "Discount" }, quantity: 0.5, unit: "kg", unit_price: sign * 2.01 }))
+		const result = await tool(access_token, "create_receipt", { ...input, currency, total_amount: 0, lines })
+		expect(result.body.result.structuredContent.totals).toMatchObject({ calculated_total: 0, difference: 0, warnings: [] })
+	}
 }, 20000)
 
 test("receipt import saves original image and lines atomically, retries safely and supports editing", async () => {

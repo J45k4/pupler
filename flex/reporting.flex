@@ -1,9 +1,10 @@
 import "queries.flex";
+import "intervals.flex";
 
 fn check_params(names) {
 	let i = 0;
 	while i < web_field_count {
-		let col = load64(web_fields + i * 16);
+		let col = web_field_name(i);
 		if !contains_word(names, col) { return field_error(col); }
 		i = i + 1;
 	}
@@ -20,6 +21,32 @@ fn add_total(row, col, amount) {
 	if sum < -9007199254740991 || sum > 9007199254740991 { return fail(400, "Report value out of range."); }
 	store64(n + 8, sum);
 	return sum;
+}
+
+// Keep integer milliseconds through clipping, grouping and sorting. Only
+// convert to the API's numeric seconds when a result leaves the accumulator.
+fn seconds_number(ms) {
+	if ms % 1000 == 0 { return j_number(ms / 1000); }
+	return j_fixed_number(ms, 3);
+}
+
+fn total_milliseconds(row) {
+	return j_scaled_number(j_get(row, "total_seconds"), 3);
+}
+
+fn add_milliseconds(total, ms) {
+	let value = accumulate_ms(total, ms);
+	if value < 0 { return fail(400, "Report value out of range."); }
+	return value;
+}
+
+fn finish_durations(groups) {
+	let row = first(groups);
+	while row {
+		put(row, "total_seconds", seconds_number(j_integer(row, "total_seconds")));
+		row = next(row);
+	}
+	return groups;
 }
 
 // Each group is an object in the result array. A separate index keeps lookup
@@ -58,12 +85,7 @@ fn group_by(index, id) {
 	return row;
 }
 
-fn array_len(array) {
-	let n = 0;
-	let row = first(array);
-	while row { n = n + 1; row = next(row); }
-	return n;
-}
+fn array_len(array) { return j_count(array); }
 
 // Order summaries by currency, then descending total and label. Small arrays
 // such as unit and currency totals only need the label.
@@ -113,7 +135,7 @@ fn sort_groups(array, amount, label) {
 
 fn report_period(from, to, range) {
 	let row = j_object();
-	if from < 0 { j_add(row, "from", nothing()); }
+	if from == dt_invalid() { j_add(row, "from", nothing()); }
 	else { j_add(row, "from", j_text(iso(from))); }
 	j_add(row, "to", j_text(iso(to)));
 	j_add(row, "range", j_text(range));
@@ -123,8 +145,8 @@ fn report_period(from, to, range) {
 fn report_end() {
 	let text = web_get("to");
 	if !m_len(text) { return wall_ms(); }
-	let to = timestamp(text);
-	if to < 0 { return field_error("to"); }
+	let to = instant(text);
+	if !valid_instant(to) { return field_error("to"); }
 	return to;
 }
 
@@ -133,18 +155,18 @@ fn report_start(to, days) {
 	let start = web_get("from");
 	if m_len(range) {
 		if !m_eq(range, "all") || m_len(start) || m_len(web_get("days")) { return field_error("range"); }
-		return -1;
+		return dt_invalid();
 	}
 	if m_len(start) {
-		let from = timestamp(start);
-		if m_len(web_get("days")) || from < 0 || from > to { return field_error("from"); }
+		let from = instant(start);
+		if m_len(web_get("days")) || !valid_instant(from) || from > to { return field_error("from"); }
 		return from;
 	}
-	if !days { return -1; }
+	if !days { return dt_invalid(); }
 	days = number_param("days", days, 3660);
 	if days < 1 { return field_error("days"); }
 	let from = to - days * 86400000;
-	if from < 0 { return 0; }
+	if !valid_instant(from) { return dt_invalid() + 1; }
 	return from;
 }
 
@@ -163,7 +185,7 @@ fn report_owner() {
 	return id;
 }
 
-fn record_duration(projects, clients, id, seconds) {
+fn record_duration(projects, clients, id, ms) {
 	let project = group_by(projects, m_int(id));
 	let fresh = !first(project);
 	if fresh {
@@ -194,9 +216,9 @@ fn record_duration(projects, clients, id, seconds) {
 		j_add(client, "project_count", j_number(0));
 	}
 	if fresh && id { add_total(client, "project_count", 1); }
-	add_total(project, "total_seconds", seconds);
+	add_total(project, "total_seconds", ms);
 	add_total(project, "entry_count", 1);
-	add_total(client, "total_seconds", seconds);
+	add_total(client, "total_seconds", ms);
 	add_total(client, "entry_count", 1);
 	return 1;
 }
@@ -209,9 +231,9 @@ fn report_entries() {
 		let raw = item_at(entries, i);
 		let info = m_take(24);
 		store64(info, raw);
-		store64(info + 8, timestamp(word(raw, 4)));
-		let end = -1;
-		if word(raw, 5) { end = timestamp(word(raw, 5)); }
+		store64(info + 8, instant(word(raw, 4)));
+		let end = dt_invalid();
+		if word(raw, 5) { end = instant(word(raw, 5)); }
 		store64(info + 16, end);
 		store64(entries + 8 + i * 8, info);
 		i = i + 1;
@@ -219,7 +241,7 @@ fn report_entries() {
 	return entries;
 }
 
-// Clip each entry before rounding. Split reports use explicit adjacent
+// Clip each entry before adding it. Split reports use explicit adjacent
 // boundaries, so local days can have 23, 24 or 25 hours.
 fn time_summary(from, to, range, owner, entries) {
 	let report = j_object();
@@ -229,6 +251,7 @@ fn time_summary(from, to, range, owner, entries) {
 	let clients = j_add(report, "client_totals", j_array());
 	let by_project = buckets(projects, 64);
 	let by_client = buckets(clients, 32);
+	from = window_start(from);
 	let running = 0;
 	let total = 0;
 	let i = 0;
@@ -240,21 +263,19 @@ fn time_summary(from, to, range, owner, entries) {
 			let end = to;
 			if word(e, 5) { end = load64(info + 16); }
 			else if start <= to && !running { running = e; }
-			if end > to { end = to; }
-			if start < from { start = from; }
-			let seconds = (end - start) / 1000;
-			if seconds > 0 {
-				total = total + seconds;
-				record_duration(by_project, by_client, word(e, 2), seconds);
+			let ms = dt_clip_ms(start, end, from, to);
+			if ms {
+				total = add_milliseconds(total, ms);
+				record_duration(by_project, by_client, word(e, 2), ms);
 			}
 		}
 		i = i + 1;
 	}
-	j_add(report, "total_seconds", j_number(total));
+	j_add(report, "total_seconds", seconds_number(total));
 	if running { j_add(report, "running_entry", with_references("time_entries", record("time_entries", running))); }
 	else { j_add(report, "running_entry", nothing()); }
-	sort_groups(projects, "total_seconds", "project_name");
-	sort_groups(clients, "total_seconds", "client_name");
+	finish_durations(sort_groups(projects, "total_seconds", "project_name"));
+	finish_durations(sort_groups(clients, "total_seconds", "client_name"));
 	return report;
 }
 
@@ -267,11 +288,11 @@ fn time_report() {
 		let bounds = j_parse(web_get("boundaries"));
 		if j_kind(bounds) != 3 || array_len(bounds) < 2 || array_len(bounds) > 32 { return field_error("boundaries"); }
 		let edge = first(bounds);
-		let last = -1;
+		let last = dt_invalid();
 		while edge {
 			if j_kind(edge) != 2 { return field_error("boundaries"); }
-			let ms = timestamp(j_value(edge));
-			if ms <= last || (last >= 0 && ms - last > 90000000) { return field_error("boundaries"); }
+			let ms = instant(j_value(edge));
+			if !day_edge(last, ms) { return field_error("boundaries"); }
 			last = ms;
 			edge = next(edge);
 		}
@@ -279,7 +300,7 @@ fn time_report() {
 		let days = j_array();
 		edge = first(bounds);
 		while next(edge) && !problem {
-			j_add(days, 0, time_summary(timestamp(j_value(edge)), timestamp(j_value(next(edge))), "custom", owner, entries));
+			j_add(days, 0, time_summary(instant(j_value(edge)), instant(j_value(next(edge))), "custom", owner, entries));
 			edge = next(edge);
 		}
 		return days;

@@ -2,7 +2,14 @@ import "records.flex";
 
 // Calendar links carry a civil date and the current report filter. Only
 // reconstruct local paths here, including when returning from the editor.
-fn date_key(day) { return date_part(day * 86400000, "%Y-%m-%d", 0); }
+fn date_key(day) { return date_part(day * 86400000, "%04Y-%m-%d", 0); }
+
+// Keep room for the previous and next month links at either calendar edge.
+fn calendar_day(value, col) {
+	let day = dt_day_number(value);
+	if !dt_valid_day(day - 31) || !dt_valid_day(day + 31) { return field_error(col); }
+	return day;
+}
 
 fn owner_query(owner) {
 	if owner > 0 { return m_cat("&user_id=", m_int(owner)); }
@@ -21,9 +28,9 @@ fn calendar_link(day, owner) {
 fn calendar_return() {
 	let week = web_get("week");
 	if !m_len(week) { return 0; }
-	let ms = timestamp(m_cat(week, "T00:00:00Z"));
-	if ms < 2678400000 || ms > 253367654400000 { return field_error("week"); }
-	return calendar_link(ms / 86400000, report_owner());
+	let day = calendar_day(week, "week");
+	if problem { return 0; }
+	return calendar_link(day, report_owner());
 }
 
 fn day_history(day, owner) {
@@ -42,7 +49,7 @@ fn calendar_month(parent, begin, days, max, owner) {
 		node(grid, "span", "weekday", date_part((i + 4) * 86400000, "%a", 0));
 		i = i + 1;
 	}
-	i = (begin + 3) % 7;
+	i = dt_weekday(begin % 7);
 	while i { box(grid, 0); i = i - 1; }
 	let value = first(days);
 	let day = begin;
@@ -75,8 +82,8 @@ fn calendar_entry(parent, raw, day, owner, start, end) {
 	let path = m_cat(detail_route("time_entries", word(raw, 0)), query);
 	let entry = link(parent, 0, path, "week-entry");
 	if word(raw, 1) == user_id() { attr(entry, "data-keep-entry", m_int(word(raw, 0))); }
-	attr(entry, "data-start", m_int(start));
-	attr(entry, "data-end", m_int(end));
+	attr(entry, "data-start", j_signed(start));
+	attr(entry, "data-end", j_signed(end));
 	let project = raw_by_id("projects", word(raw, 2));
 	let name = word(project, 2);
 	if !name { name = "No project"; }
@@ -134,8 +141,8 @@ fn calendar_week(parent, begin, days, owner, entries) {
 		attr(add, "aria-label", m_cat("Add entry on ", text));
 		label(head, duration(j_value(value) * 1000));
 		let column = box(columns, "week-day");
-		attr(column, "data-from", m_int(from));
-		attr(column, "data-to", m_int(to));
+		attr(column, "data-from", j_signed(from));
+		attr(column, "data-to", j_signed(to));
 		attr(column, "data-create", query);
 		if to - from != 86400000 {
 			// A clock change makes the regular hour axis disagree with this
@@ -155,7 +162,7 @@ fn calendar_week(parent, begin, days, owner, entries) {
 			let raw = load64(info);
 			let a = load64(info + 8);
 			let b = load64(info + 16);
-			if b < 0 { b = now; }
+			if !word(raw, 5) { b = now; }
 			if a < from { a = from; }
 			if b > to { b = to; }
 			if a < b && (owner < 0 || word(raw, 1) == owner) {

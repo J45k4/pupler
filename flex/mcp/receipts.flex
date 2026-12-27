@@ -39,7 +39,7 @@ fn receipt_result(id) {
 			if !word(raw, 5) && !word(raw, 6) { complete = 0; }
 			else {
 				// Round each printed line in its original currency.
-				total = total + round_div(line_amount(raw, ""), divisor);
+				total = total + line_units(raw, digits, divisor);
 				if total < -9007199254740991 || total > 9007199254740991 { return fail(400, "Receipt amount out of range."); }
 			}
 		}
@@ -66,13 +66,21 @@ fn receipt_result(id) {
 	return out;
 }
 
+fn mcp_create_product(input) {
+	if !mcp_require("products:write") { return 0; }
+	let barcode = field(input, "barcode");
+	if m_len(barcode) && by_value("products", "barcode", barcode, 1) {
+		return fail(409, "A product with this barcode already exists. Search products and use its product_id.");
+	}
+	return change("products", 0, input);
+}
+
 fn add_mcp_line(id, line) {
 	let product = j_integer(line, "product_id");
 	let create = j_get(line, "new_product");
 	if !!product == !!create { return fail(400, "Provide either product_id or new_product."); }
 	if create {
-		if !contains_word(field(mcp_grant, "scope"), "products:write") { return fail(403, "Missing permission: products:write"); }
-		let row = change("products", 0, create);
+		let row = mcp_create_product(create);
 		if !row { return 0; }
 		product = ident(row);
 	}
@@ -131,6 +139,7 @@ fn mcp_receipts(tool, args) {
 	if m_eq(tool, "list_receipts") { return mcp_page("receipts", "receipts", args); }
 	if m_eq(tool, "get_receipt") { return receipt_result(id); }
 	if m_eq(tool, "search_products") { return mcp_page("products", "products", args); }
+	if m_eq(tool, "create_product") { return mcp_create_product(args); }
 	if m_eq(tool, "list_receipt_groups") { return mcp_page("groups", "groups", args); }
 	if m_eq(tool, "create_receipt") || m_eq(tool, "add_receipt_lines") { return import_receipt(tool, args); }
 	if m_eq(tool, "update_receipt") {

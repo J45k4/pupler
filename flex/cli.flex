@@ -139,8 +139,8 @@ fn cli_display(node) {
 	if j_kind(node) == 2 {
 		let text = j_value(node);
 		if key(node) && m_len(key(node)) > 3 && m_eq(key(node) + m_len(key(node)) - 3, "_at") {
-			let ms = timestamp(text);
-			if ms >= 0 { return date_part(ms, "%-d.%-m.%Y %H:%M:%S", 1); }
+			let ms = instant(text);
+			if valid_instant(ms) { return date_part(ms, "%-d.%-m.%04Y %H:%M:%S", 1); }
 		}
 		return cli_safe(text);
 	}

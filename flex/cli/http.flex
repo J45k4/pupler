@@ -66,7 +66,7 @@ fn cli_connect() {
 	if !cli_user && !cli_password && m_len(key) {
 		let i = 0;
 		while load8(key + i) {
-			if !unreserved(load8(key + i)) { return fail(400, "Invalid PUPLER_API_KEY."); }
+			if !enc_unreserved(load8(key + i)) { return fail(400, "Invalid PUPLER_API_KEY."); }
 			i = i + 1;
 		}
 		cli_auth = m_cat("Authorization: Bearer ", key);

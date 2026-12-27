@@ -19,7 +19,7 @@ fn integration_info(row) {
 fn provider_url(text) {
 	let url = trim(text);
 	let n = m_len(url);
-	if !n || n > 1024 || !valid_callback(url) { return 0; }
+	if !n || n > 1024 || !oauth_valid_callback(url) { return 0; }
 	let i = 0;
 	while i < n {
 		if load8(url + i) == 63 { return 0; }
@@ -45,7 +45,7 @@ fn integration_url(body, prior, name, fallback) {
 }
 
 fn configure_integration(id, body) {
-	if !admin() || !session { return denied(); }
+	if !admin_session() { return denied(); }
 	let table = "external_integrations";
 	let raw = raw_by_id(table, id);
 	if id && !raw { return missing(); }
@@ -89,37 +89,11 @@ fn configure_integration(id, body) {
 	return integration_info(row);
 }
 
-fn zone_exists(name) {
-	if !m_len(name) || m_len(name) > 120 || load8(name) == 47 { return 0; }
-	let i = 0;
-	while load8(name + i) {
-		let c = load8(name + i);
-		if base64_digit(c) < 0 && c != 43 && c != 47 { return 0; }
-		i = i + 1;
-	}
-	let fd = syscall(2, m_cat("/usr/share/zoneinfo/", name), 0x80000, 0, 0, 0, 0);
-	if fd < 0 { return 0; }
-	let header = m_take(8);
-	let size = syscall(0, fd, header, 4, 0, 0, 0);
-	syscall(3, fd, 0, 0, 0, 0, 0);
-	return size == 4 && m_eq(m_slice(header, 4), "TZif");
-}
+fn zone_exists(name) { return dt_zone_exists(name); }
 
 fn set_zone(name) {
-	let error = 0;
-	if name { error = ffi_call_i32(ffi_symbol(libc, "setenv"), "TZ", name, 1, 0, 0, 0); }
-	else { error = ffi_call_i32(ffi_symbol(libc, "unsetenv"), "TZ", 0, 0, 0, 0, 0); }
-	ffi_call(ffi_symbol(libc, "tzset"), 0, 0, 0, 0, 0, 0);
-	if error { return fail(500, "Could not set the schedule time zone."); }
+	if !dt_set_zone(name) { return fail(500, "Could not set the schedule time zone."); }
 	return 1;
-}
-
-fn zone_offset(ms) {
-	let seconds = m_take(8);
-	store64(seconds, ms / 1000);
-	let parts = m_take(64);
-	if !ffi_call(ffi_symbol(libc, "localtime_r"), seconds, parts, 0, 0, 0, 0) { return fail(400, "Invalid local time."); }
-	return load64(parts + 40) * 1000;
 }
 
 // Hourly schedules advance in elapsed time. Daily and weekly schedules
@@ -132,26 +106,12 @@ fn advance_run(ms, cadence, timezone, intervals) {
 	if cadence == 2 { return ms + 3600000 * intervals; }
 	if !zone_exists(timezone) { return field_error("timezone"); }
 	if !set_zone(timezone) { return 0; }
-	let preferred = zone_offset(ms);
+	let preferred = dt_zone_offset(ms);
 	let target = ms + preferred + 86400000 * intervals;
 	if cadence == 4 { target = target + 518400000 * intervals; }
-	let offset = preferred;
-	let nearest = 0;
-	let distance = 9223372036854775807;
-	let i = 0;
-	while i < 4 {
-		if i { offset = zone_offset(target + (i - 2) * 129600000); }
-		let candidate = target - offset;
-		let delta = zone_offset(candidate) - offset;
-		if delta >= 0 && (delta < distance || (delta == distance && candidate < nearest)) {
-			nearest = candidate;
-			distance = delta;
-		}
-		if !delta && !i { i = 4; }
-		i = i + 1;
-	}
+	let nearest = dt_zoned_instant(target, preferred);
 	set_zone(default_zone);
-	if !nearest { return field_error("next_run_at"); }
+	if !dt_valid(nearest) { return field_error("next_run_at"); }
 	return nearest;
 }
 
@@ -196,7 +156,7 @@ fn schedule_filters(input, params) {
 }
 
 fn configure_schedule(id, body) {
-	if !admin() || !session { return denied(); }
+	if !admin_session() { return denied(); }
 	if !only_fields(body, "integration_id name cadence timezone lookback_days dry_run target_client_id user_ids client_ids project_ids next_run_at status") { return 0; }
 	if !first(body) { return fail(400, "Provide schedule settings."); }
 	let table = "import_schedules";

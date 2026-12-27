@@ -1,5 +1,6 @@
 import "model.flex";
 import "db/flexdb.flex";
+import "monolith/sync.flex";
 extend "db/schema.flex";
 
 database Pupler {
@@ -14,12 +15,19 @@ database Pupler {
 		file_id: i64;
 		data: blob;
 	}
+	// Registration metadata missing from the shared SQLite schema.
+	table oauth_client_modes {
+		id: rowid;
+		client_id: text;
+		allow_refresh: i64;
+	}
 }
 
 global db = 0;
 global query = 0;
 global scans = 0;
 global writing = 0;
+global sync_resources = 0;
 
 fn db_error() {
 	m_print(2, m_cat("Pupler storage error: ", m_cat(flexdb_error(db), "\n")));
@@ -215,6 +223,18 @@ fn persist(name, raw, row) {
 	return row;
 }
 
+// Every writer of a synced resource must advance its version, including
+// REST and MCP edits between two deliveries of an offline request.
+fn save_versioned(name, raw, row, proposed) {
+	let index = flexdb_column_index(table(name), "updated_at");
+	m_assert(raw && index >= 0, "Missing version for a synced resource");
+	let previous = instant(word(raw, index));
+	let updated = mono_sync_advance(previous, proposed, 253402300799999);
+	if updated < 0 { return fail(409, "Cannot advance this record's version."); }
+	put(row, "updated_at", j_text(iso(updated)));
+	return persist(name, raw, row);
+}
+
 fn save(name, raw, row) {
 	if problem { return 0; }
 	let fields = columns(name);
@@ -226,6 +246,7 @@ fn save(name, raw, row) {
 		put(row, "id", j_number(id));
 	}
 	if !raw && j_get(fields, "created_at") { put(row, "created_at", j_text(now_iso())); }
+	if raw && mono_sync_mode(sync_resources, name) { return save_versioned(name, raw, row, wall_ms()); }
 	if j_get(fields, "updated_at") { put(row, "updated_at", j_text(now_iso())); }
 	return persist(name, raw, row);
 }

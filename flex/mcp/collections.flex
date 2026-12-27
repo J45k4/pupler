@@ -1,4 +1,5 @@
 import "catalog.flex";
+import "../paging.flex";
 
 fn mcp_success(result) {
 	if !result { return 0; }
@@ -8,16 +9,24 @@ fn mcp_success(result) {
 fn mcp_match(name, raw, args) {
 	let id = word(raw, 0);
 	let before = j_integer(args, "before_id");
-	if (before && id >= before) || !raw_visible(name, raw) { return 0; }
+	if !page_older(0, id, 0, before) || !raw_visible(name, raw) { return 0; }
 	let query = field(args, "query");
 	if m_eq(name, "receipts") {
 		query = field(args, "store_name");
-		if j_get(args, "from") && timestamp(word(raw, 3)) < timestamp(field(args, "from")) { return 0; }
-		if j_get(args, "to") && timestamp(word(raw, 3)) > timestamp(field(args, "to")) { return 0; }
+		if j_get(args, "from") && instant(word(raw, 3)) < instant(field(args, "from")) { return 0; }
+		if j_get(args, "to") && instant(word(raw, 3)) > instant(field(args, "to")) { return 0; }
 	}
 	if m_len(query) && !text_matches(raw_field(name, raw, main_field(name)), query, 1) { return 0; }
 	if m_eq(name, "products") && m_len(field(args, "barcode")) && !m_eq(word(raw, 4), field(args, "barcode")) { return 0; }
-	if m_eq(name, "shoppinglists") && j_get(args, "hidden") && truth(args, "hidden") != word(member_raw(name, id, user_id()), 3) { return 0; }
+	if is_list(name) && j_get(args, "hidden") && truth(args, "hidden") != word(member_raw(name, id, user_id()), 3) { return 0; }
+	if m_eq(name, "todos") { return mcp_todo_match(raw, args); }
+	if m_eq(name, "time_entries") { return mcp_entry_match(raw, args); }
+	if contains_word("clients projects", name) {
+		let filter = field(args, "status");
+		if m_len(filter) && !m_eq(filter, "all") && m_eq(filter, "archived") != !!raw_field(name, raw, "archived_at") { return 0; }
+		if m_eq(name, "projects") && j_get(args, "client_id") && word(raw, 1) != j_integer(args, "client_id") { return 0; }
+		return 1;
+	}
 	if m_eq(name, "shopping_list_items") {
 		if word(raw, 1) != j_integer(args, "list_id") { return 0; }
 		if j_get(args, "done") && truth(args, "done") != word(raw, 8) { return 0; }
@@ -68,27 +77,33 @@ fn container_info(row, detail) {
 }
 
 fn mcp_page(name, label, args) {
-	if m_eq(name, "shopping_list_items") && !member_raw(name, j_integer(args, "list_id"), user_id()) { return missing(); }
+	return mcp_page_into(j_object(), name, label, args);
+}
+
+fn mcp_page_into(out, name, label, args) {
+	if m_eq(name, "shopping_list_items") && !list_member(name, j_integer(args, "list_id"), user_id()) { return missing(); }
 	let rows = scan(name);
-	let out = j_object();
 	let values = j_add(out, label, j_array());
-	let n = 0;
-	let last = 0;
+	let page = page_init(m_take(32), 0, j_integer(args, "limit"));
 	let i = count(rows);
 	while i && !problem {
 		i = i - 1;
 		let raw = at(rows, i);
 		if mcp_match(name, raw, args) {
-			if n >= j_integer(args, "limit") {
-				j_add(out, "next_before_id", j_number(last));
+			if page_offer(page, 0, word(raw, 0)) < 0 {
+				j_add(out, "next_before_id", j_number(page_last_id(page)));
 				return out;
 			}
 			let row = record(name, raw);
 			if m_eq(name, "inventory_containers") { row = container_info(row, 0); }
+			else if m_eq(name, "todos") { row = mcp_todo_result(row); }
+			else if m_eq(name, "time_entries") { row = mcp_entry_result(row); }
+			else if m_eq(name, "todo_lists") { row = mcp_todo_role(exposed(name, row)); }
+			else if m_eq(name, "projects") {
+				if j_get(args, "status") { row = mcp_project_client(row); }
+			}
 			else { row = with_references(name, row); }
 			j_add(values, 0, row);
-			n = n + 1;
-			last = word(raw, 0);
 		}
 	}
 	j_add(out, "next_before_id", nothing());
@@ -142,12 +157,14 @@ fn mcp_shopping(tool, args) {
 fn consume_item(id, args) {
 	let row = get("inventory_items", id);
 	if !row { return missing(); }
-	if m_len(field(row, "consumed_at")) { return fail(409, "Inventory item is already consumed"); }
-	let body = j_object();
+	let available = stock_available(scaled(field(row, "quantity"), 6), m_len(field(row, "consumed_at")));
 	let amount = 0;
 	if j_get(args, "quantity") { amount = scaled(field(args, "quantity"), 6); }
-	let remaining = scaled(field(row, "quantity"), 6) - amount;
-	if amount && remaining > 0 { j_add(body, "quantity", j_new(6, fixed_text(remaining, 1000000, 6))); }
+	if problem { return 0; }
+	let remaining = stock_remaining(available, amount);
+	if remaining < 0 { return fail(409, "Inventory item is already consumed"); }
+	let body = j_object();
+	if remaining { j_add(body, "quantity", j_fixed_number(remaining, 6)); }
 	else { j_add(body, "consumed_at", j_text(now_iso())); }
 	return change("inventory_items", id, body);
 }

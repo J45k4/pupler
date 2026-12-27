@@ -1,9 +1,10 @@
 import "integrations/jobs.flex";
+import "routes.flex";
 
 fn method_error() { return fail(405, "Method not allowed."); }
 
 fn account_collection(name, method, id, key_text) {
-	if api_key { return denied(); }
+	if !browser_session() { return denied(); }
 	if m_eq(method, "GET") && !key_text { return collection(name); }
 	if m_eq(method, "DELETE") && key_text {
 		let raw = raw_by_id(name, id);
@@ -18,7 +19,7 @@ fn account_collection(name, method, id, key_text) {
 }
 
 fn update_status(method) {
-	if !session || !admin() { return denied(); }
+	if !admin_session() { return denied(); }
 	if m_eq(method, "POST") { return fail(409, "In-app updates require a release installation."); }
 	if !reading() { return method_error(); }
 	let out = j_object();
@@ -31,64 +32,90 @@ fn update_status(method) {
 	return out;
 }
 
-fn api(method, path, body) {
-	let read = m_eq(method, "GET") || m_eq(method, "HEAD");
-	if m_eq(path, "/api/auth/setup") && m_eq(method, "POST") { return setup(body); }
-	if m_eq(path, "/api/auth/login") && m_eq(method, "POST") { return login(body); }
-	if m_eq(path, "/api/auth/logout") && m_eq(method, "POST") { return sign_out(); }
-	if m_eq(path, "/api/auth/passkey/options") && m_eq(method, "POST") { return login_options(); }
-	if m_eq(path, "/api/auth/passkey/verify") && m_eq(method, "POST") { return passkey_login(body); }
+// A form supplies an already decoded body. JSON is parsed only after the
+// router authorizes the method, path and current credential.
+fn api_body(provided) {
+	if provided { return provided; }
+	return request_json();
+}
+
+fn api_public(method, path, subject, params, provided, registry) {
+	let body = api_body(provided);
+	if !body { return 0; }
+	if m_eq(path, "/api/auth/setup") { return setup(body); }
+	if m_eq(path, "/api/auth/login") { return login(body); }
+	if m_eq(path, "/api/auth/logout") { return sign_out(); }
+	if m_eq(path, "/api/auth/passkey/options") { return login_options(); }
+	if m_eq(path, "/api/auth/passkey/verify") { return passkey_login(body); }
 	if starts(path, "/api/auth/invites/") {
 		let invite = first(split(path + 18, 47));
-		if !invite || next(next(invite)) { return missing(); }
-		return invitation(j_value(invite), j_value(next(invite)), method, body);
+		return invitation(j_value(first(params)), j_value(next(invite)), method, body);
 	}
-	if !viewer { return fail(401, "Authentication required."); }
-	if m_eq(path, "/api/update") { return update_status(method); }
-	if m_eq(path, "/api/offline/snapshot") && read { return offline_snapshot(); }
-	if m_eq(path, "/api/offline/sync") { return sync_offline(method, body); }
-	if m_eq(path, "/api/auth/session") && read {
+	return missing();
+}
+
+fn api_account(method, path, subject, params, provided, registry) {
+	let body = api_body(provided);
+	if !body { return 0; }
+	if m_eq(path, "/api/auth/session") {
 		let out = j_object();
 		j_add(out, "user", public_user(viewer));
 		return out;
 	}
-	if m_eq(path, "/api/auth/password") && m_eq(method, "POST") { return change_password(body); }
-	if m_eq(path, "/api/auth/api-keys") && m_eq(method, "POST") { return issue_key(body); }
-	if m_eq(path, "/api/spending") && read {
+	if m_eq(path, "/api/auth/password") { return change_password(body); }
+	let target = j_value(first(params));
+	if starts(path, "/api/auth/api-keys") {
+		if m_eq(method, "POST") { return issue_key(body); }
+		return account_collection("user_api_keys", method, m_number(target), target);
+	}
+	if starts(path, "/api/auth/connections") { return connections(method, target, body); }
+	if starts(path, "/api/auth/passkeys") {
+		if m_eq(path, "/api/auth/passkeys/options") { target = "options"; }
+		return manage_passkeys(web_actor(subject), target, method, body);
+	}
+	return missing();
+}
+
+fn api_job_stream(method, path, subject, params, provided, registry) {
+	return job_stream(web_fd());
+}
+
+fn api_operation(method, path, subject, params, provided, registry) {
+	let body = api_body(provided);
+	if !body { return 0; }
+	if m_eq(path, "/version") { return j_parse("{\"version\":\"flexscript-dev\"}"); }
+	if m_eq(path, "/api/update") { return update_status(method); }
+	if m_eq(path, "/api/offline/snapshot") { return offline_snapshot(); }
+	if m_eq(path, "/api/offline/sync") { return sync_offline(method, body); }
+	if m_eq(path, "/api/spending") {
 		if !check_params("from to days range") { return 0; }
 		return spending_report(1, 0);
 	}
-	if m_eq(path, "/api/product-stats") && read {
+	if m_eq(path, "/api/product-stats") {
 		if !check_params("") { return 0; }
 		return product_stats();
 	}
-	if m_eq(path, "/api/time-report") && read { return time_report(); }
-	if m_eq(path, "/api/time-quick-actions") && read { return collection("time_quick_actions"); }
-	if m_eq(path, "/api/time-entries/start") && m_eq(method, "POST") {
+	if m_eq(path, "/api/time-report") { return time_report(); }
+	if m_eq(path, "/api/time-quick-actions") {
+		if m_eq(method, "GET") || m_eq(method, "HEAD") { return collection("time_quick_actions"); }
+		return quick_action(method, body);
+	}
+	if m_eq(path, "/api/time-entries/start") {
 		if admin() { set_default(body, "user_id", nothing()); }
 		return start_timer(body);
 	}
-	if m_eq(path, "/api/time-quick-actions") && !read { return quick_action(method, body); }
-	if m_eq(path, "/api/external-integrations/clockify") {
-		if !m_eq(method, "POST") { return method_error(); }
-		return configure_integration(0, body);
-	}
-	if !starts(path, "/api/") { return missing(); }
+	if m_eq(path, "/api/external-integrations/clockify") { return configure_integration(0, body); }
+	return missing();
+}
+
+fn api_resource(method, path, subject, params, provided, registry) {
+	let body = api_body(provided);
+	if !body { return 0; }
+	let read = m_eq(method, "GET") || m_eq(method, "HEAD");
 	let section = first(split(path + 5, 47));
-	if !section { return missing(); }
-	let id_part = next(section);
-	let action = next(id_part);
-	let target = next(action);
-	if next(target) { return missing(); }
-	if m_eq(j_value(section), "auth") && id_part && !target {
-		let account = j_value(id_part);
-		let id = 0;
-		if action { id = m_number(j_value(action)); }
-		if m_eq(account, "api-keys") { return account_collection("user_api_keys", method, id, j_value(action)); }
-		if m_eq(account, "connections") { return connections(method, j_value(action), body); }
-		if m_eq(account, "passkeys") { return manage_passkeys(user_id(), j_value(action), method, body); }
-		return missing();
-	}
+	let id_part = first(params);
+	let action = next(next(section));
+	let target = next(id_part);
 	let name = j_string(routes, j_value(section));
 	if !m_len(name) { return fail(404, "Route not found"); }
 	if !id_part {
@@ -108,7 +135,7 @@ fn api(method, path, body) {
 		let label = j_value(action);
 		if m_eq(name, "external_integrations") && m_eq(label, "clockify-options") && !target && read { return clockify_options(id); }
 		if m_eq(name, "users") {
-			if !admin() || api_key { return denied(); }
+			if !admin_session() { return denied(); }
 			if m_eq(label, "invite") && !target && m_eq(method, "POST") { return create_invite(id); }
 			if m_eq(label, "passkeys") && !m_eq(method, "POST") { return manage_passkeys(id, j_value(target), method, body); }
 		}
@@ -120,7 +147,7 @@ fn api(method, path, body) {
 		}
 		if !target && m_eq(method, "POST") {
 			if m_eq(name, "import_schedules") && m_eq(label, "run") {
-				if !admin() || !session { return denied(); }
+				if !admin_session() { return denied(); }
 				return queue_schedule(id, 0);
 			}
 			if m_eq(name, "time_entries") && m_eq(label, "stop") { return stop_timer(id, body); }

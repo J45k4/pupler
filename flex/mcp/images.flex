@@ -50,7 +50,7 @@ fn prepare_image(args) {
 	j_add(row, "id", j_text(id));
 	j_add(row, "grant_id", j_text(grant));
 	j_add(row, "token_hash", j_text(digest(secret)));
-	j_add(row, "expires_at", j_text(iso(wall_ms() + 900000)));
+	j_add(row, "expires_at", j_text(oauth_expiry(900000)));
 	j_add(row, "consumed", boolean(0));
 	if !save("mcp_uploads", 0, row) { return 0; }
 	let out = project_fields(row, "content_type expires_at");
@@ -69,13 +69,14 @@ fn accept_image() {
 	let raw = by_value("mcp_uploads", "token_hash", digest(secret), 1);
 	let row = record("mcp_uploads", raw);
 	let grant = access_grant(field(row, "grant_id"));
-	if !oauth_valid(row) || !grant || truth(row, "consumed") || m_len(field(row, "path")) || !contains_word(field(grant, "scope"), "receipts:write") {
+	let can_write = policy_can(scope_mask(field(grant, "scope")), scope_bit("receipts:write"), 0);
+	if !policy_upload(oauth_valid(row), grant, can_write, truth(row, "consumed"), m_len(field(row, "path"))) {
 		return fail(401, "Invalid or expired upload link.");
 	}
 	if web_length > 10485760 { return fail(413, "Each picture can be at most 10 MiB."); }
 	let type = field(row, "content_type");
-	if !image_signature(request_bytes, web_length, type) { return fail(400, "Image bytes do not match the declared type."); }
-	let file = store_image(type, field(row, "filename"), request_bytes, web_length);
+	if !image_signature(web_body, web_length, type) { return fail(400, "Image bytes do not match the declared type."); }
+	let file = store_image(type, field(row, "filename"), web_body, web_length);
 	if !file { return 0; }
 	// In the native store paths on pending uploads refer to internal file IDs.
 	put(row, "path", j_text(field(file, "id")));
@@ -89,7 +90,7 @@ fn accept_image() {
 fn pending_image(id, claim) {
 	let raw = by_value("mcp_uploads", "id", id, 1);
 	let row = record("mcp_uploads", raw);
-	if !oauth_valid(row) || !m_eq(field(row, "grant_id"), field(mcp_grant, "id")) || truth(row, "consumed") || !m_len(field(row, "path")) {
+	if !policy_pending_image(oauth_valid(row), m_eq(field(row, "grant_id"), field(mcp_grant, "id")), truth(row, "consumed"), m_len(field(row, "path"))) {
 		return fail(404, "Use an uploaded, unused image from this connection.");
 	}
 	let file = get("files", m_number(field(row, "path")));
@@ -138,7 +139,7 @@ fn mcp_image(file) {
 		else {
 			n = n + read;
 			if n == 49152 || n + offset == size {
-				if !ffi_call(sodium_fn("sodium_bin2base64"), text + offset / 3 * 4, (n + 2) / 3 * 4 + 1, chunk, n, 1, 0) { fail(500, "Could not encode the image."); }
+				if !ffi_call(auth_sodium_fn("sodium_bin2base64"), text + offset / 3 * 4, (n + 2) / 3 * 4 + 1, chunk, n, 1, 0) { fail(500, "Could not encode the image."); }
 				offset = offset + n;
 				n = 0;
 			}

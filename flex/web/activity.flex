@@ -199,7 +199,7 @@ fn timer_panel(parent) {
 	let elapsed = node(card, "div", "elapsed", "00:00:00");
 	if row {
 		let started = field(row, "started_at");
-		ui_text(elapsed, duration(wall_ms() - timestamp(started)));
+		ui_text(elapsed, duration(wall_ms() - instant(started)));
 		attr(elapsed, "data-timer", started);
 		let project = get("projects", j_integer(row, "project_id"));
 		let text = "Choose a project to stop";
@@ -247,12 +247,12 @@ fn time_row(parent, row) {
 		if m_len(end) {
 			label(range, "–");
 			let format = "clock";
-			if local_day(timestamp(start)) != local_day(timestamp(end)) { format = "datetime"; }
+			if local_day(instant(start)) != local_day(instant(end)) { format = "datetime"; }
 			moment(range, end, format);
 		}
 	} else { moment(entry, start, "datetime"); }
-	if m_len(end) { node(entry, "strong", "number", duration(timestamp(end) - timestamp(start))); }
-	else { attr(node(entry, "strong", "number", duration(wall_ms() - timestamp(start))), "data-timer", start); }
+	if m_len(end) { node(entry, "strong", "number", duration(instant(end) - instant(start))); }
+	else { attr(node(entry, "strong", "number", duration(wall_ms() - instant(start))), "data-timer", start); }
 	if project && !m_len(field(project, "archived_at")) {
 		let again = action(entry, "/api/time-entries/start", "POST", "Start again", "quiet small");
 		hidden(again, "user_id", m_int(user_id()));
@@ -269,7 +269,7 @@ fn time_history(parent, rows) {
 	let select = attr(node(search, "select", 0, 0), "name", "year");
 	attr(select, "aria-label", "History year");
 	let filter = web_get("year");
-	if m_len(filter) && (m_len(filter) != 4 || m_number(filter) < 1970) { return field_error("year"); }
+	if m_len(filter) && (m_len(filter) != 4 || m_number(filter) < 1) { return field_error("year"); }
 	option(select, "", "All years", !m_len(filter));
 	let years = j_object();
 	let i = 0;
@@ -278,15 +278,15 @@ fn time_history(parent, rows) {
 	let now = wall_ms();
 	while i < size_of(rows) {
 		let raw = item_at(rows, i);
-		let start = timestamp(word(raw, 4));
-		let year = date_part(start, "%Y", 1);
+		let start = instant(word(raw, 4));
+		let year = date_part(start, "%04Y", 1);
 		if !j_get(years, year) {
 			j_add(years, year, boolean(1));
 			option(select, year, year, m_eq(year, filter));
 		}
 		if !m_len(filter) || m_eq(year, filter) {
 			let end = now;
-			if word(raw, 5) { end = timestamp(word(raw, 5)); }
+			if word(raw, 5) { end = instant(word(raw, 5)); }
 			if end > start { elapsed = elapsed + (end - start) / 1000; }
 			store64(rows + 8 + used * 8, raw);
 			used = used + 1;
@@ -304,7 +304,7 @@ fn time_history(parent, rows) {
 	while i < page * 30 && i < used {
 		let row = record("time_entries", item_at(rows, i));
 		let started = field(row, "started_at");
-		let date = date_part(timestamp(started), "%Y-%m-%d", 1);
+		let date = date_part(instant(started), "%04Y-%m-%d", 1);
 		if !m_eq(day, date) {
 			card = box(parent, "card history-day");
 			moment(card, started, "date");

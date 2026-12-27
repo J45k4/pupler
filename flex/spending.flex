@@ -1,13 +1,5 @@
 import "reporting.flex";
-
-// Keep six decimal places until a total is displayed. The exchange rate is
-// the same application constant as src/currency.ts. Other currencies stay
-// separate. Split the product to avoid overflowing the integer accumulator.
-fn multiply_ratio(n, factor, divisor) {
-	let part = n / divisor;
-	if part < -9007199254740991 / factor || part > 9007199254740991 / factor { return fail(400, "Report value out of range."); }
-	return part * factor + round_div((n % divisor) * factor, divisor);
-}
+import "costs.flex";
 
 fn currency_code(currency) {
 	let code = trim(currency);
@@ -24,26 +16,55 @@ fn display_currency(code) { if m_eq(code, "USD") { return "EUR"; } return code; 
 fn money(cents) { return j_new(6, cents_text(cents)); }
 fn quantity(n) { return j_new(6, fixed_text(n, 1000, 3)); }
 
+// Keep the full product until rounding to the requested currency unit.
+fn line_units(raw, digits, divisor) {
+	if word(raw, 6) { return scaled(word(raw, 6), digits); }
+	if !word(raw, 5) { return 0; }
+	let qty = scaled(word(raw, 3), 6);
+	let price = scaled(word(raw, 5), 6);
+	if problem { return 0; }
+	let units = money_product(qty, price, divisor);
+	if units == j_invalid_decimal() { return fail(400, "Line amount out of range."); }
+	return units;
+}
+
+// Keep the full product until each report total is ready to display.
 fn line_amount(raw, currency) {
-	let sum = 0;
-	if word(raw, 6) { sum = scaled(word(raw, 6), 6); }
+	let quantity = 1000000;
+	let price = 0;
+	if word(raw, 6) { price = scaled(word(raw, 6), 6); }
 	else if word(raw, 5) {
-		let qty = scaled(word(raw, 3), 4);
-		let price = scaled(word(raw, 5), 4);
-		let abs = price;
-		if abs < 0 { abs = -abs; }
-		if abs && (qty > 900719925474099100 / abs || qty < -900719925474099100 / abs) {
-			return fail(400, "Line amount out of range.");
-		}
-		sum = round_div(qty * price, 100);
+		quantity = scaled(word(raw, 3), 6);
+		price = scaled(word(raw, 5), 6);
 	}
-	if m_eq(currency, "USD") { return multiply_ratio(sum, 87727, 100000); }
-	return sum;
+	if problem { return 0; }
+	let rate = 100000;
+	if m_eq(currency, "USD") { rate = 87727; }
+	let amount = cost_product(m_take(16), quantity, price, rate);
+	if !amount { return fail(400, "Line amount out of range."); }
+	return amount;
+}
+
+// The aggregate is private to the report. Replace it with a JSON number
+// before exposing a bucket or a product cost.
+fn add_cost(row, key, amount) {
+	if !amount { return 0; }
+	let total = j_value(j_get(row, key));
+	if !total {
+		total = cost_write(m_take(16), 0, 0);
+		j_add(row, key, j_new(7, total));
+	}
+	if !cost_add(total, load64(amount), load64(amount + 8)) { return fail(400, "Report value out of range."); }
+	return 1;
+}
+
+fn cost_cents(amount) {
+	if !amount { return 0; }
+	return cost_round(load64(amount), load64(amount + 8), 1, 10000);
 }
 
 fn local_day(ms) {
-	let date = date_part(ms, "%Y-%m-%d", 1);
-	return timestamp(m_cat(date, "T00:00:00Z")) / 86400000;
+	return dt_local_day(ms);
 }
 
 fn money_total(array, code, cents) {
@@ -54,7 +75,7 @@ fn money_total(array, code, cents) {
 }
 
 fn add_average(array, code, amount, days, factor) {
-	let row = money_total(array, code, multiply_ratio(amount, factor, days * 1000000));
+	let row = money_total(array, code, cost_round(load64(amount), load64(amount + 8), factor, days * 1000000));
 	j_add(row, "day_count", j_number(days));
 	return row;
 }
@@ -69,11 +90,11 @@ fn spending_totals(report, currencies, end_day) {
 	while row && !problem {
 		let code = field(row, "currency");
 		money_total(totals, code, j_integer(row, "cents"));
-		if j_get(row, "current") { money_total(current, code, round_div(j_integer(row, "current"), 10000)); }
+		if j_get(row, "current") { money_total(current, code, cost_cents(j_value(j_get(row, "current")))); }
 		if j_get(row, "first") {
 			let days = end_day - j_integer(row, "first") + 1;
 			if days < 1 { days = 1; }
-			let amount = j_integer(row, "amount");
+			let amount = j_value(j_get(row, "amount"));
 			add_average(daily, code, amount, days, 100);
 			add_average(weekly, code, amount, days, 700);
 			add_average(monthly, code, amount, days, 3044);
@@ -88,7 +109,7 @@ fn spending_item(bucket, raw, receipt, product, amount, known) {
 	j_add(item, "store_name", j_text(word(receipt, 2)));
 	j_add(item, "purchased_at", j_text(word(receipt, 3)));
 	j_add(item, "product_name", j_text(word(product, 2)));
-	if known { j_add(item, "amount", money(round_div(amount, 10000))); }
+	if known { j_add(item, "amount", money(cost_cents(amount))); }
 	else { j_add(item, "amount", nothing()); }
 	j_add(j_get(bucket, "items"), 0, item);
 	return item;
@@ -113,10 +134,10 @@ fn spending_report(details, by_month) {
 	let from = report_start(to, 30);
 	if problem { return 0; }
 	let range = "days";
-	if from < 0 { range = "all"; }
+	if from == dt_invalid() { range = "all"; }
 	let out = j_object();
 	let period = j_add(out, "period", report_period(from, to, range));
-	if from < 0 { j_add(period, "days", nothing()); }
+	if from == dt_invalid() { j_add(period, "days", nothing()); }
 	else { j_add(period, "days", j_number((to - from + 86399999) / 86400000)); }
 	j_add(out, "item_count", j_number(0));
 	j_add(out, "missing_total_count", j_number(0));
@@ -130,8 +151,8 @@ fn spending_report(details, by_month) {
 	let i = 0;
 	while i < size_of(receipts) && !problem {
 		let receipt = item_at(receipts, i);
-		let purchased = timestamp(word(receipt, 3));
-		if purchased >= from && purchased <= to {
+		let purchased = instant(word(receipt, 3));
+		if valid_instant(purchased) && purchased >= from && purchased <= to {
 			let src = currency_code(word(receipt, 4));
 			let code = display_currency(src);
 			let stamp = date_part(purchased, "%Y-%m", 1);
@@ -149,7 +170,6 @@ fn spending_report(details, by_month) {
 				if !first(bucket) {
 					j_add(bucket, "category", j_text(category));
 					j_add(bucket, "currency", j_text(code));
-					j_add(bucket, "total", j_number(0));
 					j_add(bucket, "missing_total_count", j_number(0));
 					if details { j_add(bucket, "items", j_array()); }
 				}
@@ -159,10 +179,10 @@ fn spending_report(details, by_month) {
 				add_total(bucket, "item_count", 1);
 				if details { spending_item(bucket, raw, receipt, product, amount, known); }
 				if known {
-					add_total(bucket, "total", amount);
-					add_total(currency, "amount", amount);
+					add_cost(bucket, "total", amount);
+					add_cost(currency, "amount", amount);
 					if !j_get(currency, "first") || day < j_integer(currency, "first") { put(currency, "first", j_number(day)); }
-					if m_eq(stamp, month) { add_total(currency, "current", amount); }
+					if m_eq(stamp, month) { add_cost(currency, "current", amount); }
 				} else {
 					add_total(out, "missing_total_count", 1);
 					add_total(bucket, "missing_total_count", 1);
@@ -172,13 +192,18 @@ fn spending_report(details, by_month) {
 		}
 		i = i + 1;
 	}
-	if by_month { sort_groups(categories, 0, "category"); }
-	else { sort_groups(categories, "total", "category"); }
 	let bucket = first(categories);
 	while bucket && !problem {
-		let cents = round_div(j_integer(bucket, "total"), 10000);
-		put(bucket, "total", money(cents));
+		let cents = cost_cents(j_value(j_get(bucket, "total")));
+		put(bucket, "total", j_number(cents));
 		add_total(group_by(by_code, field(bucket, "currency")), "cents", cents);
+		bucket = next(bucket);
+	}
+	if by_month { sort_groups(categories, 0, "category"); }
+	else { sort_groups(categories, "total", "category"); }
+	bucket = first(categories);
+	while bucket && !problem {
+		put(bucket, "total", money(j_integer(bucket, "total")));
 		bucket = next(bucket);
 	}
 	return spending_totals(out, currencies, local_day(to));
@@ -245,7 +270,7 @@ fn product_stats() {
 				j_add(j_get(row, "total_costs"), 0, cost);
 				j_add(cost, "currency", j_text(code));
 			}
-			add_total(cost, "total", line_amount(raw, src));
+			add_cost(cost, "total", line_amount(raw, src));
 		}
 		i = i + 1;
 	}
@@ -265,7 +290,7 @@ fn product_stats() {
 		let cost = first(sort_groups(j_get(row, "total_costs"), 0, "currency"));
 		let sum = j_object();
 		while cost {
-			let cents = round_div(j_integer(cost, "total"), 10000);
+			let cents = cost_cents(j_value(j_get(cost, "total")));
 			put(cost, "total", money(cents));
 			add_total(sum, "cents", cents);
 			cost = next(cost);

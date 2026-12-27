@@ -26,11 +26,11 @@ fn time_breakdown(parent, report, project) {
 	let row = first(rows);
 	while row && i < page * 20 {
 		if i >= (page - 1) * 20 {
-			let value = j_integer(row, "total_seconds");
+			let value = total_milliseconds(row);
 			let id = j_integer(row, m_cat(key, "_id"));
 			let path = 0;
 			if id { path = detail_route(name, id); }
-			meter(card, field(row, m_cat(key, "_name")), value, j_integer(report, "total_seconds"), duration(value * 1000), path);
+			meter(card, field(row, m_cat(key, "_name")), value, total_milliseconds(report), duration(value), path);
 		}
 		i = i + 1;
 		row = next(row);
@@ -57,9 +57,7 @@ fn midnight(day) { return civil_hour(day, 0); }
 fn choose_day() {
 	let date = web_get("date");
 	if !m_len(date) { return local_day(wall_ms()); }
-	let ms = timestamp(m_cat(date, "T00:00:00Z"));
-	if ms < 2678400000 || ms > 253367654400000 { field_error("date"); return local_day(wall_ms()); }
-	return ms / 86400000;
+	return calendar_day(date, "date");
 }
 
 fn periods(parent, time) {
@@ -74,7 +72,7 @@ fn periods(parent, time) {
 
 fn show_period(parent, from, to) {
 	let line = box(parent, "inline");
-	if from < 0 { label(line, "All time"); }
+	if from == dt_invalid() { label(line, "All time"); }
 	else { moment(line, iso(from), "date"); label(line, "–"); moment(line, iso(to), "date"); }
 	return line;
 }
@@ -105,7 +103,7 @@ fn time_page_report(parent) {
 	else {
 		let day = choose_day();
 		if weekly {
-			begin = day - (day + 3) % 7;
+			begin = dt_monday(day);
 			until = begin + 7;
 		} else {
 			begin = day - m_number(date_part(day * 86400000, "%d", 0)) + 1;
@@ -133,7 +131,7 @@ fn time_page_report(parent) {
 	attr(parent, "data-report-to", j_signed(end));
 	let stats = box(parent, "card stats");
 	let summary = box(stats, "stack");
-	stat(summary, "Time tracked", duration(j_integer(report, "total_seconds") * 1000));
+	stat(summary, "Time tracked", duration(total_milliseconds(report)));
 	show_period(summary, start, end - 1);
 	stat(stats, "Projects", m_int(array_len(j_get(report, "project_totals"))));
 	stat(stats, "Clients", m_int(array_len(j_get(report, "client_totals"))));
@@ -146,7 +144,7 @@ fn time_page_report(parent) {
 			let to = midnight(day + 1);
 			if to > now { to = now; }
 			let value = 0;
-			if from < to { value = j_integer(time_summary(from, to, "custom", owner, entries), "total_seconds"); }
+			if from < to { value = total_milliseconds(time_summary(from, to, "custom", owner, entries)) / 1000; }
 			if value > max { max = value; }
 			j_add(days, 0, j_number(value));
 			day = day + 1;
@@ -243,7 +241,7 @@ fn expenses_page(parent) {
 	let stats = box(parent, "card stats");
 	let summary = box(stats, "stack");
 	stat(summary, "Total spending", stat_values(j_get(report, "currency_totals"), "total", "currency"));
-	show_period(summary, timestamp(field(period, "from")), timestamp(field(period, "to")));
+	show_period(summary, instant(field(period, "from")), instant(field(period, "to")));
 	stat(stats, "Receipt items", field(report, "item_count"));
 	stat(stats, "Missing price", field(report, "missing_total_count"));
 	let rows = j_get(report, "categories");
@@ -277,7 +275,7 @@ fn expenses_page(parent) {
 				}
 				if matches {
 					j_add(line, "amount_code", j_text(field(category, "currency")));
-					j_add(line, "order", j_number(timestamp(field(line, "purchased_at"))));
+					j_add(line, "order", j_number(instant(field(line, "purchased_at"))));
 					j_add(results, 0, line);
 				}
 				line = after;

@@ -42,9 +42,12 @@
 		const parts = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2})[:.](\d{2})(?::(\d{2}))?)?$/.exec(el.value.trim())
 		if (!parts) throw new Error("Enter a date as d.m.yyyy and time as hh:mm.")
 		const [, day, month, year, hour, minute, seconds] = parts.map(value => Number(value || 0))
-		const d = new Date(year, month - 1, day, hour, minute, seconds)
-		if (d.getFullYear() !== year || d.getMonth() + 1 !== month || d.getDate() !== day || d.getHours() !== hour || d.getMinutes() !== minute || d.getSeconds() !== seconds) throw new Error("Check the date and time.")
-		if (el.dataset.date === "day") return [year, month, day].map(x => String(x).padStart(2, "0")).join("-")
+		// The multi-argument Date constructor maps years 00–99 to 1900–1999.
+		const d = new Date(0)
+		d.setFullYear(year, month - 1, day)
+		d.setHours(hour, minute, seconds, 0)
+		if (!year || d.getFullYear() !== year || d.getMonth() + 1 !== month || d.getDate() !== day || d.getHours() !== hour || d.getMinutes() !== minute || d.getSeconds() !== seconds) throw new Error("Check the date and time.")
+		if (el.dataset.date === "day") return [year, month, day].map((x, i) => String(x).padStart(i ? 2 : 4, "0")).join("-")
 		return d.toISOString()
 	}
 
@@ -279,8 +282,9 @@
 				try {
 					const day = readDate(form.elements.newest)
 					if (day) {
-						const [year, month, date] = day.split("-").map(Number)
-						url.searchParams.set("before", new Date(year, month - 1, date + 1).toISOString())
+						const next = new Date(day + "T12:00:00")
+						next.setHours(24, 0, 0, 0)
+						url.searchParams.set("before", next.toISOString())
 					} else url.searchParams.delete("before")
 				} catch (error) { notice(error.message, true); return }
 			}
@@ -411,7 +415,7 @@
 
 	function setInstant(el, ms) {
 		const date = new Date(ms)
-		if (!Number.isFinite(ms) || ms < 0 || date.getUTCFullYear() > 9999) throw new Error("Check the date and time.")
+		if (!Number.isFinite(ms) || !(date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999)) throw new Error("Check the date and time.")
 		el.dataset.iso = date.toISOString()
 		el.dataset.display = el.value = format(el.dataset.iso, "instant")
 		el.form.dataset.draft = "true"

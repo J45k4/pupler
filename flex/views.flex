@@ -1,29 +1,28 @@
 import "inventory.flex";
-import "encoding.flex";
+import "paging.flex";
 
 // Keep the stable (julianday(timestamp), id) cursor shape used by Pupler.
 // Nanodays are sufficient to round-trip millisecond timestamps.
 fn history_cursor(ms, id) {
-	let day = 2440587500000000 + (ms / 86400000) * 1000000000 + round_div((ms % 86400000) * 1000000000, 86400000);
+	let day = page_day(ms);
 	let cursor = j_object();
 	j_add(cursor, "at", j_new(6, fixed_text(day, 1000000000, 9)));
 	j_add(cursor, "id", j_number(id));
 	let text = j_encode(cursor);
-	return j_text(base64_url(text, m_len(text)));
+	return j_text(enc_base64url(text, m_len(text)));
 }
 
 fn parse_cursor() {
 	let text = web_get("cursor");
 	if !m_len(text) { return 0; }
 	if m_len(text) > 256 { return field_error("cursor"); }
-	let raw = decode_url(text);
-	if !raw || m_len(raw) != decoded_size(text) { return field_error("cursor"); }
+	let raw = enc_base64url_decode(text);
+	if !raw || m_len(raw) != enc_base64url_size(text) { return field_error("cursor"); }
 	let cursor = j_parse(raw);
 	let at = j_get(cursor, "at");
 	if !only_fields(cursor, "at id") || ident(cursor) <= 0 || (j_kind(at) != 6 && j_kind(at) != 1) { return field_error("cursor"); }
-	let n = scaled(scalar_text(at), 9) - 2440587500000000;
-	if problem || n < 0 { return field_error("cursor"); }
-	let ms = n / 1000000000 * 86400000 + round_div(n % 1000000000 * 86400000, 1000000000);
+	let ms = page_time(scaled(scalar_text(at), 9));
+	if problem || !valid_instant(ms) { return field_error("cursor"); }
 	put(cursor, "ms", j_number(ms));
 	return cursor;
 }
@@ -36,28 +35,23 @@ fn history_page(name, rows, offset, limit) {
 	if m_eq(name, "receipts") { field = "receipts"; }
 	let records = j_add(result, field, j_array());
 	let date = date_column(name);
-	let seen = 0;
+	let page = page_init(m_take(32), offset, limit);
+	let before = j_integer(cursor, "ms");
+	let before_id = ident(cursor);
 	let i = 0;
-	let last_id = 0;
-	let last_date = 0;
 	let more = 0;
 	while i < size_of(rows) && !more {
 		let raw = item_at(rows, i);
-		let ms = timestamp(raw_field(name, raw, date));
+		let ms = instant(raw_field(name, raw, date));
 		let id = word(raw, 0);
-		let older = !cursor || ms < j_integer(cursor, "ms") || (ms == j_integer(cursor, "ms") && id < ident(cursor));
-		if ms >= 0 && older && (!m_eq(name, "time_entries") || word(raw, 5)) {
-			if seen >= offset + limit { more = 1; }
-			else if seen >= offset {
-				j_add(records, 0, with_references(name, record(name, raw)));
-				last_id = id;
-				last_date = ms;
-			}
-			seen = seen + 1;
+		if page_older(ms, id, before, before_id) && (!m_eq(name, "time_entries") || word(raw, 5)) {
+			let action = page_offer(page, ms, id);
+			if action < 0 { more = 1; }
+			if action > 0 { j_add(records, 0, with_references(name, record(name, raw))); }
 		}
 		i = i + 1;
 	}
-	if more { j_add(result, "next_cursor", history_cursor(last_date, last_id)); }
+	if more { j_add(result, "next_cursor", history_cursor(page_last_time(page), page_last_id(page))); }
 	else { j_add(result, "next_cursor", nothing()); }
 	return result;
 }
@@ -66,7 +60,7 @@ fn receipt_view(totals) {
 	if totals {
 		if !check_params("view group_id q before") { return 0; }
 	} else if !check_params("view group_id q before cursor limit") { return 0; }
-	if !totals && query_present("cursor") && !m_len(web_get("cursor")) { return field_error("cursor"); }
+	if !totals && web_has("cursor") && !m_len(web_get("cursor")) { return field_error("cursor"); }
 	let rows = select_rows("receipts", 1);
 	if !totals {
 		let limit = number_param("limit", 40, 100);
@@ -138,38 +132,36 @@ fn descriptions() {
 	let owner = report_owner();
 	let project = number_param("project_id", 0, 9007199254740991);
 	if project < 1 { return field_error("project_id"); }
-	let rows = select_rows("time_entries", 0);
-	let result = j_array();
+	return time_descriptions(owner, project, web_get("q"));
+}
+
+fn time_descriptions(owner, project, search) {
+	let rows = scan("time_entries");
+	let grouped = j_array();
+	let names = buckets(grouped, count(rows));
 	let i = 0;
-	let n = 0;
-	let query = lowercase(trim(web_get("q")));
+	let query = lowercase(trim(search));
 	let find = ffi_symbol(libc, "strstr");
-	let names = m_take(12 * 8);
-	while i < size_of(rows) {
-		let raw = item_at(rows, i);
-		if word(raw, 2) == project && (owner < 0 || word(raw, 1) == owner) {
+	while i < count(rows) {
+		let raw = at(rows, i);
+		if word(raw, 2) == project && (owner < 0 || word(raw, 1) == owner) && raw_visible("time_entries", raw) {
 			let text = trim(word(raw, 3));
 			let value = lowercase(text);
 			if m_len(text) && ffi_call(find, value, query, 0, 0, 0, 0) {
-				let row = first(result);
-				let index = 0;
-				while row && !m_eq(load64(names + index * 8), value) { row = next(row); index = index + 1; }
-				if !row && n < 12 {
-					store64(names + n * 8, value);
-					row = j_add(result, 0, j_object());
-					j_add(row, "text", j_text(text));
-					j_add(row, "latest", j_text(word(raw, 4)));
-					n = n + 1;
+				let row = group_by(names, value);
+				if !first(row) || compare(word(raw, 4), field(row, "latest")) > 0 {
+					put(row, "text", j_text(text));
+					put(row, "latest", j_text(word(raw, 4)));
 				}
-				if row { add_total(row, "count", 1); }
+				add_total(row, "count", 1);
 			}
 		}
 		i = i + 1;
 	}
-	return result;
+	return ranked_suggestions(j_array(), first(grouped), 12, 1);
 }
 
-fn project_usage(row, project, date, seconds) {
+fn project_usage(row, project, date, ms) {
 	if !j_get(row, "project_id") {
 		j_add(row, "project_id", nullable_id(project));
 		j_add(row, "entry_count", j_number(0));
@@ -178,20 +170,20 @@ fn project_usage(row, project, date, seconds) {
 	}
 	if date {
 		add_total(row, "entry_count", 1);
-		add_total(row, "total_seconds", seconds);
+		add_total(row, "total_seconds", ms);
 		if !m_len(j_string(row, "latest_started_at")) { put(row, "latest_started_at", j_text(date)); }
 	}
 	return row;
 }
 
-fn quick_usage(actions, project, description, date, seconds, star) {
+fn quick_usage(actions, project, description, date, ms, star) {
 	let text = trim(description);
 	let row = group_by(actions, m_cat(m_int(project), m_cat("/", text)));
 	if !first(row) {
 		j_add(row, "description", j_text(text));
 		j_add(row, "starred", boolean(star));
 	}
-	return project_usage(row, project, date, seconds);
+	return project_usage(row, project, date, ms);
 }
 
 // Pinned actions are always personal, even when an admin views team usage.
@@ -209,7 +201,14 @@ fn quick_index(actions, capacity) {
 	return quick;
 }
 
-fn action_precedes(a, b) {
+fn suggestion_precedes(a, b, descriptions) {
+	if descriptions {
+		let recent = compare(field(a, "latest"), field(b, "latest"));
+		if recent { return recent > 0; }
+		let frequency = j_integer(a, "count") - j_integer(b, "count");
+		if frequency { return frequency > 0; }
+		return compare(field(a, "text"), field(b, "text")) < 0;
+	}
 	let diff = j_integer(a, "entry_count") - j_integer(b, "entry_count");
 	if diff { return diff > 0; }
 	diff = compare(j_string(a, "latest_started_at"), j_string(b, "latest_started_at"));
@@ -231,13 +230,19 @@ fn ranked_actions(actions) {
 		room = room - 1;
 		row = following;
 	}
+	return finish_durations(ranked_suggestions(result, row, room, 0));
+}
+
+// Count all occurrences before truncating. A late tie on the newest
+// timestamp can still displace a less frequent suggestion.
+fn ranked_suggestions(result, row, room, descriptions) {
 	if room <= 0 { return result; }
-	let best = m_take(64);
+	let best = m_take(8 * room);
 	let n = 0;
 	while row {
-		if j_integer(row, "project_id") {
+		if descriptions || j_integer(row, "project_id") {
 			let i = n;
-			while i && action_precedes(row, load64(best + (i - 1) * 8)) {
+			while i && suggestion_precedes(row, load64(best + (i - 1) * 8), descriptions) {
 				if i < room { store64(best + i * 8, load64(best + (i - 1) * 8)); }
 				i = i - 1;
 			}
@@ -262,7 +267,6 @@ fn timer_view(history) {
 	if problem { return 0; }
 	if history {
 		if !check_params("view user_id cursor before") { return 0; }
-		if m_len(web_get("before")) && timestamp(web_get("before")) < 0 { return field_error("before"); }
 		return history_page("time_entries", select_rows("time_entries", 1), 0, 50);
 	}
 	if !check_params("view user_id offset") { return 0; }
@@ -285,16 +289,15 @@ fn timer_view(history) {
 		let end = now;
 		if word(raw, 5) {
 			total = total + 1;
-			end = timestamp(word(raw, 5));
+			end = instant(word(raw, 5));
 			let year = group_by(by_year, m_slice(date, 4));
 			if !first(year) { j_add(year, "last", j_text(date)); }
 			put(year, "first", j_text(date));
 		} else if !running { running = raw; }
 		if !word(raw_by_id("projects", project), 4) {
-			let seconds = (end - timestamp(date)) / 1000;
-			if seconds < 0 { seconds = 0; }
-			if project { project_usage(group_by(projects, m_int(project)), project, date, seconds); }
-			quick_usage(quick, project, word(raw, 3), date, seconds, 0);
+			let ms = elapsed_ms(instant(date), end);
+			if project { project_usage(group_by(projects, m_int(project)), project, date, ms); }
+			quick_usage(quick, project, word(raw, 3), date, ms, 0);
 		}
 		i = i + 1;
 	}
@@ -316,7 +319,7 @@ fn timer_view(history) {
 	j_add(page, "limit", j_number(50));
 	j_add(page, "history_years", years);
 	j_add(page, "previous_ended_at", maybe_text(previous));
-	j_add(page, "project_usage", usage);
+	j_add(page, "project_usage", finish_durations(usage));
 	if running { j_add(page, "running", with_references("time_entries", record("time_entries", running))); }
 	else { j_add(page, "running", nothing()); }
 	j_add(page, "quick_actions", ranked_actions(actions));

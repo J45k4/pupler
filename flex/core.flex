@@ -1,5 +1,9 @@
 import "monolith/support.flex";
-import "json/tree.flex";
+import "json/nodes.flex";
+import "json/decimal.flex";
+import "encoding";
+import "datetime";
+import "intervals.flex";
 
 global libc = 0;
 global towlower = 0;
@@ -14,23 +18,15 @@ fn fail(code, message) {
 	return 0;
 }
 
-fn first(node) { if !node { return 0; } return load64(node + 16); }
-fn next(node) { if !node { return 0; } return load64(node + 24); }
-fn key(node) { return load64(node + 32); }
-fn boolean(value) { return j_new(5, !!value); }
-fn nothing() { return j_new(0, 0); }
+fn first(node) { return j_first(node); }
+fn next(node) { return j_next(node); }
+fn key(node) { return j_key(node); }
+fn boolean(value) { return j_boolean(value); }
+fn nothing() { return j_nothing(); }
 fn truth(row, field) { return j_value(j_get(row, field)) == 1; }
 fn ident(row) { return j_integer(row, "id"); }
 
-fn put(row, name, value) {
-	let old = j_get(row, name);
-	if !old { return j_add(row, name, value); }
-	store64(old, j_kind(value));
-	store64(old + 8, j_value(value));
-	store64(old + 16, first(value));
-	store64(old + 40, load64(value + 40));
-	return old;
-}
+fn put(row, name, value) { return j_put(row, name, value); }
 
 fn scalar_text(node) {
 	if j_kind(node) == 1 { return j_signed(j_value(node)); }
@@ -84,17 +80,7 @@ fn contains_word(words, word) {
 	return 0;
 }
 
-fn split(text, delimiter) {
-	let result = j_array();
-	while text && load8(text) {
-		let n = 0;
-		while load8(text + n) && load8(text + n) != delimiter { n = n + 1; }
-		j_add(result, 0, j_text(m_slice(text, n)));
-		text = text + n;
-		if load8(text) { text = text + 1; }
-	}
-	return result;
-}
+fn split(text, delimiter) { return j_split(text, delimiter); }
 
 fn compare(a, b) {
 	let i = 0;
@@ -139,118 +125,26 @@ fn text_matches(haystack, needle, partial) {
 	return m_eq(a, b);
 }
 
-fn pad(n, width) {
-	let text = m_int(n);
-	while m_len(text) < width { text = m_cat("0", text); }
-	return text;
-}
+fn pad(n, width) { return dt_pad(n, width); }
+fn wall_ms() { return dt_wall_ms(); }
+fn date_part(ms, format, local) { return dt_date_part(ms, format, local); }
+fn iso(ms) { return dt_iso(ms); }
+fn now_iso() { return dt_now_iso(); }
+fn instant(text) { return dt_instant(text); }
+fn duration(ms) { return dt_duration(ms); }
 
-fn wall_ms() {
-	let t = m_take(16);
-	m_assert(syscall(228, 0, t, 0, 0, 0, 0) == 0, "Clock unavailable");
-	return load64(t) * 1000 + load64(t + 8) / 1000000;
-}
-
-fn date_part(ms, format, local) {
-	let seconds = m_take(8);
-	store64(seconds, ms / 1000);
-	let parts = m_take(64);
-	let fn_name = "gmtime_r";
-	if local { fn_name = "localtime_r"; }
-	if !ffi_call(ffi_symbol(libc, fn_name), seconds, parts, 0, 0, 0, 0) { return ""; }
-	let out = m_take(64);
-	if !ffi_call(ffi_symbol(libc, "strftime"), out, 64, format, parts, 0, 0) { return ""; }
-	return out;
-}
-
-fn iso(ms) { return m_cat(date_part(ms, "%Y-%m-%dT%H:%M:%S.", 0), m_cat(pad(ms % 1000, 3), "Z")); }
-fn now_iso() { return iso(wall_ms()); }
-
-// Accept UTC or an explicit offset. Round-trip the calendar to reject invalid
-// dates that libc would otherwise normalize into the following month.
+// For nonnegative clocks such as session deadlines. Calendar values use
+// instant() and valid_instant(), including the real instant -1.
 fn timestamp(text) {
-	let size = m_len(text);
-	if size < 20 || size > 35 { return -1; }
-	let tm = m_take(64);
-	let i = 0;
-	while i < 64 { store64(tm + i, 0); i = i + 8; }
-	let format = "%Y-%m-%dT%H:%M:%S";
-	let tail = ffi_call(ffi_symbol(libc, "strptime"), text, format, tm, 0, 0, 0);
-	if tail != text + 19 { return -1; }
-	let s = ffi_call(ffi_symbol(libc, "timegm"), tm, 0, 0, 0, 0, 0);
-	if s < 0 || !m_eq(date_part(s * 1000, format, 0), m_slice(text, 19)) { return -1; }
-	let ms = s * 1000;
-	if load8(tail) == 46 {
-		tail = tail + 1;
-		let factor = 100;
-		while load8(tail) >= 48 && load8(tail) <= 57 {
-			ms = ms + (load8(tail) - 48) * factor;
-			factor = factor / 10;
-			tail = tail + 1;
-		}
-		if factor == 100 { return -1; }
-	}
-	if m_eq(tail, "Z") { return ms; }
-	if m_len(tail) != 6 || (load8(tail) != 43 && load8(tail) != 45) || load8(tail + 3) != 58 { return -1; }
-	let h = m_number(m_slice(tail + 1, 2));
-	let m = m_number(tail + 4);
-	if h < 0 || h > 23 || m < 0 || m > 59 { return -1; }
-	let offset = (h * 60 + m) * 60000;
-	if load8(tail) == 43 { return ms - offset; }
-	return ms + offset;
-}
-
-fn duration(ms) {
-	if ms < 0 { ms = 0; }
-	let s = ms / 1000;
-	return m_cat(pad(s / 3600, 2), m_cat(":", m_cat(pad(s / 60 % 60, 2), m_cat(":", pad(s % 60, 2)))));
-}
-
-// Parse the JSON decimal directly, including scientific notation. Round the
-// requested fixed-point value once, without an intermediate binary float.
-fn scaled(text, places) {
-	let length = m_len(text);
-	if !length || length > 128 { return fail(400, "Invalid decimal."); }
-	let negative = load8(text) == 45;
-	let i = negative;
-	let digits = m_take(length);
-	let n = 0;
-	let point = -1;
-	while i < length && load8(text + i) != 101 && load8(text + i) != 69 {
-		let c = load8(text + i);
-		if c == 46 && point < 0 { point = n; }
-		else if c >= 48 && c <= 57 { store8(digits + n, c - 48); n = n + 1; }
-		else { return fail(400, "Invalid decimal."); }
-		i = i + 1;
-	}
-	if !n || point == n { return fail(400, "Invalid decimal."); }
-	if point < 0 { point = n; }
-	if i < length {
-		i = i + 1;
-		let minus = load8(text + i) == 45;
-		if minus || load8(text + i) == 43 { i = i + 1; }
-		let exponent = m_number(text + i);
-		if exponent < 0 || exponent > 324 { return fail(400, "Invalid exponent."); }
-		if minus { point = point - exponent; } else { point = point + exponent; }
-	}
-	let end = point + places;
-	let value = 0;
-	i = 0;
-	while i < end {
-		let digit = 0;
-		if i < n { digit = load8(digits + i); }
-		if value > (9007199254740991 - digit) / 10 { return fail(400, "Number is out of range."); }
-		value = value * 10 + digit;
-		i = i + 1;
-	}
-	if end >= 0 && end < n && load8(digits + end) >= 5 { value = value + 1; }
-	if negative { return -value; }
+	let value = instant(text);
+	if value < 0 || !valid_instant(value) { return -1; }
 	return value;
 }
 
-fn round_div(n, divisor) {
-	if n < 0 { return -((-n + divisor / 2) / divisor); }
-	return (n + divisor / 2) / divisor;
+fn scaled(text, places) {
+	let value = j_scaled(text, places);
+	if value == j_invalid_decimal() { return fail(400, "Invalid or out of range decimal."); }
+	return value;
 }
 
 fn fixed_text(n, unit, places) {
@@ -297,24 +191,4 @@ fn json_size(value) {
 fn bounded_json(value) {
 	if json_size(value) >= 8388608 { return fail(413, "Response too large. Request fewer records."); }
 	return j_encode(value);
-}
-
-fn unreserved(c) {
-	return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126;
-}
-
-fn url_encode(text) {
-	let out = m_buffer();
-	let hex = "0123456789ABCDEF";
-	while load8(text) {
-		let c = load8(text);
-		if unreserved(c) { m_append(out, text, 1); }
-		else {
-			m_text(out, "%");
-			m_append(out, hex + (c >> 4), 1);
-			m_append(out, hex + (c & 15), 1);
-		}
-		text = text + 1;
-	}
-	return m_data(out);
 }

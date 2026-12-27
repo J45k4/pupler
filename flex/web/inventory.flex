@@ -3,7 +3,7 @@ import "receipts.flex";
 fn inventory_path(id, mode) {
 	let path = m_cat("/inventory?mode=", mode);
 	if id { path = m_cat(path, m_cat("&container_id=", m_int(id))); }
-	if m_len(web_get("q")) { path = m_cat(path, m_cat("&q=", url_encode(web_get("q")))); }
+	if m_len(web_get("q")) { path = m_cat(path, m_cat("&q=", enc_url_component(web_get("q")))); }
 	return path;
 }
 

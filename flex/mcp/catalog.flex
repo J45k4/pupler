@@ -1,106 +1,79 @@
 import "../oauth.flex";
+import "mcp";
 
-global mcp_catalog = 0;
 global mcp_definitions = 0;
 global mcp_grant = 0;
+global mcp_required = 0;
+global mcp_now = 0;
 
-fn mcp_scope(tool) {
-	let scheme = first(j_get(j_get(tool, "_meta"), "securitySchemes"));
-	return scalar_text(first(j_get(scheme, "scopes")));
+fn mcp_can(scope) {
+	return policy_can(j_integer(mcp_grant, "permissions"), scope_bit(scope), admin());
+}
+
+fn mcp_missing_scope(entry, input) {
+	let team = policy_team_target(user_id(), j_get(input, "user_id"), j_integer(input, "user_id"), truth(input, "all_users"));
+	let grant = j_integer(mcp_grant, "permissions");
+	// A team target must use the team alternative. Personal operations
+	// accept either complete scheme. Registration checks both against policy.
+	let available = policy_audience(grant, admin(), team);
+	if team && mcp_scheme_count(entry) == 2 {
+		if mcp_authorized_for(entry, available, 1) { return 0; }
+	} else if mcp_granted_scheme(entry, available) >= 0 { return 0; }
+	let item = first(mcp_tool_scopes(mcp_tool(entry)));
+	while item {
+		let missing = policy_missing(grant, scope_bit(j_value(item)), admin(), team);
+		if missing { return scope_names(oauth_scopes(), missing); }
+		item = next(item);
+	}
+	// An internally inconsistent registration must never admit a call.
+	return oauth_scopes();
+}
+
+// Some permissions only become necessary after resolving the request's data.
+fn mcp_require(scope) {
+	if mcp_can(scope) { return 1; }
+	mcp_required = scope;
+	return fail(403, m_cat("Missing permission: ", m_cat(scope, ". Enable this permission for the connected app or reconnect.")));
 }
 
 fn init_mcp() {
+	init_scopes();
 	let file = pupler_resource("flex/mcp/tools.json", "application/json");
 	m_assert(file, "Cannot read MCP tool catalog");
-	mcp_catalog = j_parse(mono_resource_data(file));
+	let catalog = j_parse(mono_resource_data(file));
 	mono_resource_release(file);
-	m_assert(j_kind(mcp_catalog) == 3 && first(mcp_catalog), "Invalid MCP catalog");
-	mcp_definitions = j_object();
-	let tool = first(mcp_catalog);
+	m_assert(j_kind(catalog) == 3 && first(catalog), "Invalid MCP catalog");
+	mcp_definitions = mcp_registry(scope_index);
+	let tool = first(catalog);
 	while tool {
 		let name = j_string(tool, "name");
-		m_assert(m_len(name) && !j_get(mcp_definitions, name), "Duplicate or missing tool name");
-		m_assert(contains_word(oauth_scopes(), mcp_scope(tool)) || m_eq(name, "get_account"), "Missing MCP scope");
-		j_add(mcp_definitions, name, j_new(7, tool));
+		let open = m_eq(name, "get_account");
+		m_assert(mcp_register(mcp_definitions, tool, open, 0), m_cat("Invalid MCP registration for ", name));
+		let entry = mcp_registration(mcp_definitions, name);
+		let valid = policy_registration(mcp_required_bits(entry), mcp_scheme_count(entry), mcp_scheme_bits(entry, 1), open);
+		m_assert(valid, m_cat("Invalid MCP scope alternatives for ", name));
 		tool = next(tool);
 	}
 	return 1;
 }
 
-fn array_includes(list, value) {
-	let entry = first(list);
-	while entry {
-		if j_kind(entry) == 2 && m_eq(j_value(entry), value) { return 1; }
-		entry = next(entry);
+// The SDK handles structure, types, defaults, bounds and calendar formats.
+// This hook handles our domain rules. It can run for each anyOf alternative.
+fn pupler_tool_field(context, name, spec, value, depth, unused) {
+	if j_kind(value) == 4 && m_eq(name, "changes") && !first(value) { return 0; }
+	if j_kind(value) != 2 || !m_eq(j_string(spec, "type"), "string") { return value; }
+	let text = j_value(value);
+	if contains_word("store_name name category barcode unit default_unit username title color description timezone", name) { text = trim(text); }
+	if m_eq(name, "color") {
+		if m_len(text) != 7 || load8(text) != 35 { return 0; }
+		let i = 1;
+		while i < 7 { if enc_hex_value(load8(text + i)) < 0 { return 0; } i = i + 1; }
+	} else if m_eq(name, "currency") {
+		if m_len(text) != 3 { return 0; }
+		let i = 0;
+		while i < 3 { if load8(text + i) < 65 || load8(text + i) > 90 { return 0; } i = i + 1; }
+	} else if j_get(spec, "pattern") && !contains_word("date date-time", j_string(spec, "format")) {
+		return 0;
 	}
-	return 0;
-}
-
-// This is the subset of JSON Schema used by Pupler's 43 tool definitions.
-// Rebuild arguments in schema order and apply defaults before idempotency
-// hashing. Cross-field constraints are checked by the operation itself.
-fn mcp_argument(name, spec, value) {
-	let kind = j_kind(value);
-	let alternatives = j_get(spec, "anyOf");
-	if alternatives {
-		if kind == 0 && m_eq(j_string(next(first(alternatives)), "type"), "null") { return nothing(); }
-		spec = first(alternatives);
-	}
-	let type = j_string(spec, "type");
-	if m_eq(type, "object") {
-		if kind != 4 || (m_eq(name, "changes") && !first(value)) { return field_error(name); }
-		let properties = j_get(spec, "properties");
-		let item = first(value);
-		while item {
-			if !j_get(properties, key(item)) { return field_error(key(item)); }
-			item = next(item);
-		}
-		let out = j_object();
-		let col = first(properties);
-		while col && !problem {
-			let child = j_get(value, key(col));
-			if !child { child = j_get(col, "default"); }
-			if child { j_add(out, key(col), mcp_argument(key(col), col, child)); }
-			else if array_includes(j_get(spec, "required"), key(col)) { return field_error(key(col)); }
-			col = next(col);
-		}
-		return out;
-	}
-	if m_eq(type, "array") {
-		if kind != 3 { return field_error(name); }
-		let out = j_array();
-		let item = first(value);
-		let n = 0;
-		while item && !problem {
-			n = n + 1;
-			if n > j_integer(spec, "maxItems") { return field_error(name); }
-			j_add(out, 0, mcp_argument(name, j_get(spec, "items"), item));
-			item = next(item);
-		}
-		if n < j_integer(spec, "minItems") { return field_error(name); }
-		return out;
-	}
-	if m_eq(type, "string") {
-		if kind != 2 { return field_error(name); }
-		let text = j_value(value);
-		if contains_word("store_name name category barcode unit default_unit username", name) { text = trim(text); }
-		let length = utf8_length(text);
-		if length < j_integer(spec, "minLength") || (j_get(spec, "maxLength") && length > j_integer(spec, "maxLength")) { return field_error(name); }
-		if j_get(spec, "enum") && !array_includes(j_get(spec, "enum"), text) { return field_error(name); }
-		if m_eq(j_string(spec, "format"), "date-time") && timestamp(text) < 0 { return field_error(name); }
-		if m_eq(name, "currency") {
-			if m_len(text) != 3 { return field_error(name); }
-			let i = 0;
-			while i < 3 { if load8(text + i) < 65 || load8(text + i) > 90 { return field_error(name); } i = i + 1; }
-		}
-		return j_text(text);
-	}
-	if m_eq(type, "boolean") && kind == 5 { return boolean(j_value(value)); }
-	if m_eq(type, "integer") && kind == 1 && j_value(value) > 0 && j_value(value) <= j_integer(spec, "maximum") { return j_number(j_value(value)); }
-	if m_eq(type, "number") && (kind == 1 || kind == 6) {
-		let n = scaled(scalar_text(value), 6);
-		if n > j_integer(spec, "maximum") * 1000000 || n < j_integer(spec, "minimum") * 1000000 || (j_get(spec, "exclusiveMinimum") && n <= 0) { return field_error(name); }
-		return j_new(6, fixed_text(n, 1000000, 6));
-	}
-	return field_error(name);
+	return j_text(text);
 }

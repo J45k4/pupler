@@ -1,5 +1,6 @@
 import "changes.flex";
 import "transport.flex";
+import "paging.flex";
 
 fn number_param(name, fallback, maximum) {
 	let value = web_get(name);
@@ -13,15 +14,6 @@ fn raw_field(name, raw, col) {
 	let index = flexdb_column_index(table(name), col);
 	if index < 0 || !raw { return 0; }
 	return word(raw, index);
-}
-
-fn raw_visible(name, raw) {
-	if is_list(name) { return member_raw(name, word(raw, 0), user_id()) != 0; }
-	if is_list_item(name) { return member_raw(name, word(raw, 1), user_id()) != 0; }
-	if m_eq(name, "time_entries") { return admin() || word(raw, 1) == user_id(); }
-	if contains_word("users external_integrations import_schedules jobs", name) { return admin() && !api_key; }
-	if contains_word("user_api_keys passkeys time_quick_actions oauth_grants", name) { return raw_field(name, raw, "user_id") == user_id(); }
-	return 1;
 }
 
 fn main_field(name) {
@@ -50,8 +42,8 @@ fn queryable(name, col) {
 fn check_collection_params(name) {
 	let i = 0;
 	while i < web_field_count {
-		let col = load64(web_fields + i * 16);
-		let val = load64(web_fields + i * 16 + 8);
+		let col = web_field_name(i);
+		let val = web_field_value(i);
 		let allowed = contains_word("q page limit offset before from to", col);
 		if m_eq(col, "order") { allowed = contains_word("asc desc", val); }
 		if m_eq(col, "sort") { allowed = queryable(name, val); }
@@ -64,7 +56,7 @@ fn check_collection_params(name) {
 			let type = type_for(name, col);
 			if !m_eq(val, "null") {
 				if starts(type, "int") && m_number(val) < 0 { return field_error(col); }
-				if inventory_date(name, col) && timestamp(val) < 0 { return field_error(col); }
+				if inventory_date(name, col) && !valid_instant(instant(val)) { return field_error(col); }
 				if starts(type, "bool") && !contains_word("true false 1 0 yes no", val) { return field_error(col); }
 			}
 		}
@@ -79,8 +71,8 @@ fn matches_filter(name, raw) {
 	}
 	let i = 0;
 	while i < web_field_count {
-		let col = load64(web_fields + i * 16);
-		let val = load64(web_fields + i * 16 + 8);
+		let col = web_field_name(i);
+		let val = web_field_value(i);
 		i = i + 1;
 		if m_len(val) && !contains_word("page limit offset order sort view removed cursor", col) && !(m_eq(col, "year") && m_eq(web_path, "/time-entries")) {
 			if m_eq(col, "q") {
@@ -140,7 +132,7 @@ fn cell_compare(x, y, kind) {
 	if kind == 2 { return scaled(x, 6) - scaled(y, 6); }
 	if kind == 3 {
 		let mark = m_mark();
-		let diff = timestamp(x) - timestamp(y);
+		let diff = instant(x) - instant(y);
 		m_reset(mark);
 		return diff;
 	}
@@ -148,6 +140,12 @@ fn cell_compare(x, y, kind) {
 }
 
 fn row_compare(a, b, index, kind, primary, primary_kind) {
+	// Time reports retain the row and its parsed start/end milliseconds.
+	if kind == 4 {
+		let diff = load64(a + 8) - load64(b + 8);
+		if diff { return diff; }
+		return word(load64(a), 0) - word(load64(b), 0);
+	}
 	if primary >= 0 {
 		let first = cell_compare(word(a, primary), word(b, primary), primary_kind);
 		if first { return first; }
@@ -197,18 +195,17 @@ fn normalize_filters(name) {
 	let date = date_column(name);
 	let i = 0;
 	while i < web_field_count {
-		let slot = web_fields + i * 16;
-		let col = load64(slot);
-		let value = load64(slot + 8);
+		let col = web_field_name(i);
+		let value = web_field_value(i);
 		if m_eq(col, "q") {
 			value = trim(value);
 			if m_eq(name, "receipts") && utf8_length(value) > 200 { return field_error(col); }
-			store64(slot + 8, value);
+			web_field_set(i, value);
 		}
 		if contains_word("from to before", col) && starts(type_for(name, date), "timestamp") {
-			let ms = timestamp(value);
-			if ms < 0 { return field_error(col); }
-			store64(slot + 8, iso(ms));
+			let ms = instant(value);
+			if !valid_instant(ms) { return field_error(col); }
+			web_field_set(i, iso(ms));
 		}
 		if m_eq(name, "receipts") && m_eq(col, "group_id") && !m_eq(value, "null") && (m_number(value) <= 0 || m_number(value) > 9007199254740991) {
 			return field_error(col);
@@ -262,6 +259,11 @@ fn ordered_selection(name, filtered, collection_order) {
 	let kind = is_int(type);
 	if starts(type, "decimal") { kind = 2; }
 	if inventory_date(name, sort) { kind = 3; }
+	// History cursors use the public ID as their tie breaker, including
+	// when the physical row IDs differ after an import.
+	if !collection_order && !supplied && contains_word("receipts time_entries", name) {
+		return order_rows(result, 0, 1, sign, index, kind);
+	}
 	return sort_rows(result, index, kind, sign);
 }
 
@@ -318,7 +320,7 @@ fn recipe_detail(recipe) {
 }
 
 fn collection(name) {
-	if contains_word("users external_integrations import_schedules jobs", name) && (!admin() || api_key) { return denied(); }
+	if m_eq(resource_info(name, "guard"), "admin-browser") && !admin_session() { return denied(); }
 	if !check_collection_params(name) { return 0; }
 	if m_eq(name, "time_entries") && !admin() && m_len(web_get("user_id")) && m_number(web_get("user_id")) != user_id() { return denied(); }
 	if m_eq(name, "location_points") {
@@ -333,7 +335,8 @@ fn collection(name) {
 	let result = j_array();
 	let selected = ordered_selection(name, 1, 1);
 	let i = offset;
-	while i < size_of(selected) && i < offset + limit && !problem {
+	let stop = page_stop(size_of(selected), offset, limit);
+	while i < stop && !problem {
 		let row = record(name, item_at(selected, i));
 		j_add(result, 0, with_references(name, row));
 		i = i + 1;

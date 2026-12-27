@@ -24,7 +24,7 @@ fn clockify_request(integration, page, from, to) {
 	}
 	url = provider_url(url);
 	if !url || !m_len(workspace) || m_eq(workspace, ".") || m_eq(workspace, "..") { return fail(400, "Invalid Clockify endpoint."); }
-	url = m_cat(url, m_cat("/workspaces/", m_cat(url_encode(workspace), suffix)));
+	url = m_cat(url, m_cat("/workspaces/", m_cat(enc_url_component(workspace), suffix)));
 	let headers = m_cat("Accept: application/json\r\nContent-Type: application/json\r\nX-Api-Key: ", key);
 	let options = http_client_options();
 	if !options { return fail(500, "Could not initialize the HTTP client."); }
@@ -128,7 +128,7 @@ fn available_options(id, remote) {
 // integration on each page, including immediately before returning a result.
 
 fn clockify_options(id) {
-	if !admin() || !session { return denied(); }
+	if !admin_session() { return denied(); }
 	let integration = get("external_integrations", id);
 	if !integration { return missing(); }
 	if j_integer(integration, "status") != 1 { return fail(400, "Integration is disabled."); }
@@ -150,17 +150,20 @@ fn clockify_options(id) {
 	store64(state + 8, data);
 	store64(state, m_state());
 	m_restore(outer);
-	store64(request_slot + 48, 3);
-	store64(request_slot + 56, state);
+	if !web_defer(state) {
+		http_client_free(request);
+		m_free_state(load64(state));
+		return fail(503, "Cannot defer the request.");
+	}
 	lookups = lookups + 1;
 	return 1;
 }
 
-fn cancel_lookup(slot) {
-	let state = load64(slot + 56);
+fn close_lookup(slot) {
+	let state = http_connection_context(slot);
 	http_client_free(j_value(j_get(load64(state + 8), "request")));
 	m_free_state(load64(state));
-	store64(slot + 56, 0);
+	web_close(slot);
 	lookups = lookups - 1;
 	return 0;
 }
@@ -212,13 +215,13 @@ fn lookup_page(state, rc) {
 fn lookup_tick() {
 	if !lookups { return 0; }
 	let i = 0;
-	while i < 64 {
-		let slot = web_slots + i * 64;
-		if load64(slot) >= 0 && load64(slot + 48) == 3 {
-			let state = load64(slot + 56);
+	while i < web_capacity() {
+		let slot = web_pending(i);
+		if slot {
+			let state = http_connection_context(slot);
 			let data = load64(state + 8);
 			let rc = http_client_step(j_value(j_get(data, "request")));
-			if m_now() - load64(slot + 24) > 60000 { rc = -1; }
+			if m_now() - http_connection_since(slot) > 60000 { rc = -1; }
 			if rc {
 				let encoded = 0;
 				if db_start(0) { encoded = lookup_page(state, rc); }
@@ -226,9 +229,9 @@ fn lookup_tick() {
 				if encoded || problem {
 					web_method = "GET";
 					if truth(data, "head") { web_method = "HEAD"; }
-					if problem { error_reply(load64(slot), status, problem); }
-					else { reply(load64(slot), 200, "application/json; charset=utf-8", encoded, ""); }
-					close_request(slot);
+					if problem { error_reply(http_connection_fd(slot), status, problem); }
+					else { reply(http_connection_fd(slot), 200, "application/json; charset=utf-8", encoded, ""); }
+					close_lookup(slot);
 					web_method = "";
 				}
 			}

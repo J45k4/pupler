@@ -18,7 +18,8 @@ fn settings_page(parent) {
 			let line = box(card, "record");
 			let info = box(line, "row-main");
 			node(info, "strong", 0, field(client, "name"));
-			note(info, field(row, "scope"));
+			let enabled = effective_scopes(field(row, "scope"), admin());
+			note(info, enabled);
 			if m_len(field(row, "revoked_at")) { label(line, "Revoked"); }
 			else {
 				let path = m_cat("/api/auth/connections/", field(row, "id"));
@@ -26,7 +27,7 @@ fn settings_page(parent) {
 				node(details, "summary", 0, "Edit permissions");
 				let permissions = form(details, path, "PATCH", "stack");
 				attr(permissions, "data-permissions", "");
-				scope_choices(permissions, oauth_scopes(), field(row, "scope"));
+				scope_choices(permissions, effective_scopes(oauth_scopes(), admin()), enabled);
 				submit(permissions, "Save permissions", "primary");
 				action(line, path, "DELETE", "Revoke", "danger");
 			}
@@ -189,7 +190,7 @@ fn form_value(name, col, value) {
 
 fn form_action() {
 	if !web_form_type(web_type) { return fail(415, "Expected form data."); }
-	if web_length > 65536 || !web_form(request_bytes, web_length) { return fail(400, "Invalid form."); }
+	if web_length > 65536 || !web_form(web_body, web_length) { return fail(400, "Invalid form."); }
 	if !secure_equal(web_get("token"), csrf) { return fail(403, "Session changed. Reload this page."); }
 	let path = web_get("action");
 	let method = web_get("_method");
@@ -201,8 +202,8 @@ fn form_action() {
 	let body = j_object();
 	let i = 0;
 	while i < web_field_count {
-		let col = load64(web_fields + i * 16);
-		let value = load64(web_fields + i * 16 + 8);
+		let col = web_field_name(i);
+		let value = web_field_value(i);
 		if !contains_word("action token id _method _lookup", col) && !(m_eq(col, "api_key") && !m_len(value)) && !(m_eq(col, "password") && !m_len(value) && m_eq(name, "users")) {
 			let v = form_value(name, col, value);
 			if !v { return 0; }
@@ -210,7 +211,7 @@ fn form_action() {
 		}
 		i = i + 1;
 	}
-	web_field_count = 0;
+	web_field_clear();
 	return api(method, path, body);
 }
 
@@ -218,11 +219,21 @@ fn scope_label(scope) {
 	if m_eq(scope, "receipts:read") { return "View receipts, lines and images"; }
 	if m_eq(scope, "receipts:write") { return "Create, edit and delete receipts, lines and images"; }
 	if m_eq(scope, "products:read") { return "Search products and receipt groups"; }
-	if m_eq(scope, "products:write") { return "Create products for receipt lines"; }
+	if m_eq(scope, "products:write") { return "Create products"; }
 	if m_eq(scope, "inventory:read") { return "View inventory items and containers"; }
 	if m_eq(scope, "inventory:write") { return "Manage inventory items and containers"; }
 	if m_eq(scope, "shopping_lists:read") { return "View your shopping lists and items"; }
 	if m_eq(scope, "shopping_lists:write") { return "Manage shopping lists, items and sharing"; }
+	if m_eq(scope, "todos:read") { return "View your todo lists and todos"; }
+	if m_eq(scope, "todos:write") { return "Manage todo lists, todos and sharing"; }
+	if m_eq(scope, "time:read") { return "View your timers, time entries, shortcuts and reports"; }
+	if m_eq(scope, "time:write") { return "Manage your timers, time entries and shortcuts"; }
+	if m_eq(scope, "projects:read") { return "View shared projects"; }
+	if m_eq(scope, "projects:write") { return "Create, change, merge and delete shared projects"; }
+	if m_eq(scope, "clients:read") { return "View shared clients"; }
+	if m_eq(scope, "clients:write") { return "Create, change, merge and delete shared clients"; }
+	if m_eq(scope, "time:read_all") { return "View everyone's time and reports, including unassigned time"; }
+	if m_eq(scope, "time:write_all") { return "Change and delete everyone's time, including unassigned time"; }
 	return scope;
 }
 
@@ -250,7 +261,7 @@ fn consent_page(details) {
 	hidden(card, "request", field(details, "request"));
 	hidden(card, "csrf", field(details, "csrf"));
 	let scope = field(details, "scope");
-	scope_choices(box(card, "stack"), scope, scope);
+	scope_choices(box(card, "stack"), scope, effective_scopes(scope, 0));
 	note(card, "After your decision you’ll return to");
 	node(card, "code", 0, field(details, "redirect_uri"));
 	let actions = box(card, "actions");

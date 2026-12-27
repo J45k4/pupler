@@ -51,14 +51,25 @@ fn list_detail(name, id) {
 	if !visible(name, row) { return missing(); }
 	let members = j_add(row, "members", j_array());
 	let rows = scan(member_table(name));
+	let selected = m_take(8 + 8 * count(rows));
+	let n = 0;
 	let i = 0;
 	while i < count(rows) {
 		let raw = at(rows, i);
 		if word(raw, 0) == id {
-			let member = project_fields(record(member_table(name), raw), "user_id role created_at");
-			j_add(member, "user", project_fields(get("users", word(raw, 1)), "id name username"));
-			j_add(members, 0, member);
+			n = n + 1;
+			store64(selected + n * 8, raw);
 		}
+		i = i + 1;
+	}
+	store64(selected, n);
+	sort_rows(selected, 1, 1, 1);
+	i = 0;
+	while i < n {
+		let raw = item_at(selected, i);
+		let member = project_fields(record(member_table(name), raw), "user_id role created_at");
+		j_add(member, "user", project_fields(get("users", word(raw, 1)), "id name username"));
+		j_add(members, 0, member);
 		i = i + 1;
 	}
 	return exposed(name, row);
@@ -67,7 +78,7 @@ fn list_detail(name, id) {
 fn membership(name, id, target, method, body) {
 	let who = member_raw(name, id, user_id());
 	if !who { return missing(); }
-	if !editor(name, who) { return denied(); }
+	if !list_access(name, id, user_id(), who, 1) { return denied(); }
 	if m_eq(method, "GET") && !target {
 		let result = j_object();
 		j_add(result, "list_id", j_number(id));

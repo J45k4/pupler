@@ -24,22 +24,9 @@ fn init_jobs() {
 }
 
 fn job_stream(fd) {
-	if !session || !admin() { return error_reply(fd, 403, "Administrator access required."); }
-	let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\nevent: ready\ndata: {\"connected\":true}\n\n";
-	let slot = request_slot;
-	let streams = 0;
-	let i = 0;
-	while i < 64 {
-		if load64(web_slots + i * 64 + 48) == 2 { streams = streams + 1; }
-		i = i + 1;
-	}
-	if streams >= 8 { return error_reply(fd, 503, "Too many job subscriptions."); }
-	if !m_send(fd, headers, m_len(headers)) { return 0; }
-	syscall(11, load64(slot + 8), 16384, 0, 0, 0, 0);
-	store64(slot + 8, 0);
-	store64(slot + 48, 2);
-	store64(slot + 56, ident(session));
-	return 1;
+	if !admin_session() { return error_reply(fd, 403, "Administrator access required."); }
+	if web_channel_count(2) >= 8 { return error_reply(fd, 503, "Too many job subscriptions."); }
+	return web_stream_start(2, ident(session), "event: ready\ndata: {\"connected\":true}\n\n");
 }
 
 fn publish_job(id) {
@@ -48,12 +35,13 @@ fn publish_job(id) {
 	if !job { return db_end(); }
 	let event = m_cat("event: job\ndata: ", m_cat(j_encode(exposed("jobs", job)), "\n\n"));
 	let i = 0;
-	while i < 64 {
-		let slot = web_slots + i * 64;
-		if load64(slot) >= 0 && load64(slot + 48) == 2 {
-			let login = get("user_sessions", load64(slot + 56));
+	while i < web_capacity() {
+		let stream = web_channel(i, 2);
+		if stream {
+			let login = get("user_sessions", http_connection_context(stream));
 			let owner = get("users", j_integer(login, "user_id"));
-			if !oauth_valid(login) || !truth(owner, "is_admin") || !m_send_for(load64(slot), event, m_len(event), 50) { close_request(slot); }
+			if !oauth_valid(login) || !truth(owner, "is_admin") { web_close(stream); }
+			else { web_stream_send(stream, event, 50); }
 		}
 		i = i + 1;
 	}

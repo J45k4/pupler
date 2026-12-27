@@ -106,8 +106,10 @@ function readTime(input, original) {
 	const parts = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2})[:.](\d{2})(?::(\d{2}))?$/.exec(input.value.trim())
 	if (!parts) throw new Error("Use d.m.yyyy hh:mm for the date and time.")
 	const [, d, m, y, h, min, s] = parts.map(part => Number(part || 0))
-	const value = new Date(y, m - 1, d, h, min, s)
-	if (value.getDate() !== d || value.getMonth() + 1 !== m || value.getFullYear() !== y || value.getHours() !== h || value.getMinutes() !== min || value.getSeconds() !== s) throw new Error("Check the date and time.")
+	const value = new Date(0)
+	value.setFullYear(y, m - 1, d)
+	value.setHours(h, min, s, 0)
+	if (!y || value.getDate() !== d || value.getMonth() + 1 !== m || value.getFullYear() !== y || value.getHours() !== h || value.getMinutes() !== min || value.getSeconds() !== s) throw new Error("Check the date and time.")
 	return value.toISOString()
 }
 
@@ -220,7 +222,7 @@ function dayParam() {
 function changePeriod(value, monthly) {
 	const day = new Date(value)
 	const url = new URL(location.href)
-	url.searchParams.set("date", [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(x => String(x).padStart(2, "0")).join("-"))
+	url.searchParams.set("date", [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((x, i) => String(x).padStart(i ? 2 : 4, "0")).join("-"))
 	url.hash = monthly ? "monthly" : "reports"
 	history.replaceState(null, "", url)
 	editing = null
@@ -247,7 +249,8 @@ function reportPanel(parent, data, report, bounds, daily) {
 	const head = element(card, "div", "card-heading")
 	element(head, "h2", "", "My saved time")
 	element(head, "strong", "number", duration(report.total * 1000))
-	const start = bounds[0] < 0 ? "All time" : localDate(bounds[0])
+	// Only dt_invalid(), one millisecond before year 0001, means no lower bound.
+	const start = bounds[0] === -62135596800001 ? "All time" : localDate(bounds[0])
 	element(card, "small", "muted", start + " – " + localDate(bounds.at(-1) - 1))
 	if (!report.complete) element(card, "p", "device-error", "Partial totals. Older entries are outside this device’s saved history.")
 	if (state.queue.some(change => change.path.startsWith("/api/time-entries"))) {

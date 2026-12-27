@@ -9,6 +9,9 @@ global calendar_js = 0;
 global device_js = 0;
 global device_store = 0;
 global device_model = 0;
+global sync_model = 0;
+global sync_store = 0;
+global sync_decisions = 0;
 global device_shell = 0;
 global device_worker = 0;
 global view_bytes = 0;
@@ -25,13 +28,22 @@ fn init_assets() {
 	device_store = pupler_resource("flex/web/device-store.js", js);
 	device_model = pupler_resource("flex/web/device-model.js", js);
 	device_shell = pupler_resource("flex/web/offline.html", "text/html; charset=utf-8");
+	sync_model = pupler_resource("flexscript/libs/monolith/sync.js", js);
+	sync_store = pupler_resource("flexscript/libs/monolith/sync-store.js", js);
+	sync_decisions = pupler_resource("flexscript/libs/monolith/sync-decisions.js", js);
+	let shell = pupler_resource("flexscript/libs/monolith/sync-worker.js", js);
+	m_assert(sync_model && sync_store && sync_decisions && shell, "Missing Monolith sync assets");
 	let worker = pupler_resource("flex/web/worker.js", js);
 	m_assert(device_js && device_store && device_model && device_shell && worker, "Missing device assets");
 	let versions = m_cat(mono_resource_version(stylesheet), mono_resource_version(icon_file));
 	versions = m_cat(versions, m_cat(mono_resource_version(device_js), mono_resource_version(device_model)));
 	versions = m_cat(versions, m_cat(mono_resource_version(device_shell), mono_resource_version(device_store)));
+	versions = m_cat(versions, m_cat(mono_resource_version(sync_model), mono_resource_version(sync_store)));
+	versions = m_cat(versions, m_cat(mono_resource_version(sync_decisions), mono_resource_version(shell)));
 	versions = m_cat(versions, mono_resource_version(worker));
-	device_worker = m_cat("const revision = \"", m_cat(digest(versions), m_cat("\"\n", mono_resource_data(worker))));
+	let program = m_cat(mono_resource_data(shell), m_cat("\n", mono_resource_data(worker)));
+	device_worker = m_cat("const revision = \"", m_cat(digest(versions), m_cat("\"\n", program)));
+	mono_resource_release(shell);
 	mono_resource_release(worker);
 	return 1;
 }
@@ -155,10 +167,12 @@ fn sidebar(root) {
 	nav_item(nav, "/recipes", "Recipes", "book", starts(web_path, "/recipe") || starts(web_path, "/meal-"));
 	nav_item(nav, "/receipts", "Receipts", "receipt", starts(web_path, "/receipt") || starts(web_path, "/groups"));
 	nav_item(nav, "/spending", "Spending", "money", starts(web_path, "/spending"));
-	if admin() {
+	let users = api_visible("GET", "/api/users");
+	let integrations = api_visible("GET", "/api/external-integrations");
+	if users || integrations {
 		node(nav, "p", "group-label", "Administration");
-		nav_item(nav, "/users", "Users", "people", starts(web_path, "/users"));
-		nav_item(nav, "/integrations", "Integrations", "plug", starts(web_path, "/integrations") || starts(web_path, "/import-") || starts(web_path, "/jobs"));
+		if users { nav_item(nav, "/users", "Users", "people", starts(web_path, "/users")); }
+		if integrations { nav_item(nav, "/integrations", "Integrations", "plug", starts(web_path, "/integrations") || starts(web_path, "/import-") || starts(web_path, "/jobs")); }
 	}
 	device_link(side);
 	let foot = link(side, 0, "/settings", "profile");

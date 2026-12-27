@@ -75,8 +75,8 @@ fn default_input(name, col) {
 	if m_eq(name, "time_entries") {
 		if m_eq(col, "user_id") && !m_len(web_get(col)) { return m_int(user_id()); }
 		if contains_word("started_at ended_at", col) && m_len(web_get(col)) {
-			let value = timestamp(web_get(col));
-			if value < 0 { field_error(col); return ""; }
+			let value = instant(web_get(col));
+			if !valid_instant(value) { field_error(col); return ""; }
 			return iso(value);
 		}
 	}

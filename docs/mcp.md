@@ -1,5 +1,9 @@
 # MCP integration
 
+This page describes the Bun server on this branch. See [native MCP tools and
+permissions](flexscript.md#native-mcp-tools-and-permissions) for the Flexscript
+server, including todos, time, projects and clients.
+
 Pupler exposes a Streamable HTTP MCP server at `/mcp`. It supports OAuth browser
 login and receipt management: product/group lookup, receipt creation with multiple
 lines and an image, editing and deleting receipts/lines, and viewing or replacing

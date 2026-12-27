@@ -170,8 +170,8 @@ fn sqlite_row(stmt, fields) {
 			value = j_text(text);
 			if starts(type, "timestamp") {
 				if size == 10 { text = m_cat(text, "T00:00:00Z"); }
-				let time = timestamp(text);
-				if time < 0 { return fail(400, m_cat("Invalid timestamp in ", key(col))); }
+				let time = instant(text);
+				if !valid_instant(time) { return fail(400, m_cat("Invalid timestamp in ", key(col))); }
 				if inventory_date(key(fields), key(col)) { value = j_text(text); }
 				else { value = j_text(iso(time)); }
 			}

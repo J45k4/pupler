@@ -173,7 +173,7 @@ fn import_clock_entry(context, source) {
 		if m_len(scalar_text(col)) > maximum { return invalid_clock_entry(result, id); }
 		if contains_word("project_id client_id user_id", key(col)) {
 			let filter = j_get(params, m_cat(key(col), "s"));
-			if first(filter) && !array_includes(filter, scalar_text(col)) { return add_total(skipped, "filtered_entries", 1); }
+			if first(filter) && !j_includes(filter, scalar_text(col)) { return add_total(skipped, "filtered_entries", 1); }
 		}
 		col = next(col);
 	}

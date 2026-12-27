@@ -15,11 +15,11 @@ fn validate_time(before, row, body) {
 	if !before && !j_get(body, "user_id") { put(row, "user_id", j_number(user_id())); }
 	let owner = j_integer(row, "user_id");
 	if !admin() && owner != user_id() { return denied(); }
-	let start = timestamp(field(row, "started_at"));
-	if start < 0 { return field_error("started_at"); }
+	let start = instant(field(row, "started_at"));
+	if !valid_instant(start) { return field_error("started_at"); }
 	if m_len(field(row, "ended_at")) {
 		if !j_integer(row, "project_id") { return fail(400, "Choose a project before stopping the timer."); }
-		if timestamp(field(row, "ended_at")) <= start { return fail(400, "End time must follow start time."); }
+		if !valid_time_range(start, instant(field(row, "ended_at"))) { return fail(400, "End time must follow start time."); }
 		return 1;
 	}
 	// Switching timers closes the old one and starts the next at exactly
@@ -27,7 +27,7 @@ fn validate_time(before, row, body) {
 	let existing = running_for(owner);
 	if existing && existing != before {
 		if !word(existing, 2) { return fail(400, "Assign the running timer to a project first."); }
-		if start <= timestamp(word(existing, 4)) { return fail(400, "The new timer must start after the running one."); }
+		if !valid_time_range(instant(word(existing, 4)), start) { return fail(400, "The new timer must start after the running one."); }
 		let prior = record("time_entries", existing);
 		put(prior, "ended_at", j_text(field(row, "started_at")));
 		if !save("time_entries", existing, prior) { return 0; }
@@ -41,7 +41,7 @@ fn start_timer(body) {
 		let id = user_id();
 		if j_get(body, "user_id") { id = j_integer(body, "user_id"); }
 		let now = wall_ms();
-		if timestamp(word(running_for(id), 4)) == now { now = now + 1; }
+		if instant(word(running_for(id), 4)) == now { now = now + 1; }
 		put(body, "started_at", j_text(iso(now)));
 	}
 	return change("time_entries", 0, body);
@@ -56,7 +56,7 @@ fn stop_timer(id, body) {
 	// Resolve that tie only for an implicit stop, never for a supplied time.
 	if !j_get(body, "ended_at") {
 		let now = wall_ms();
-		if timestamp(field(row, "started_at")) == now { now = now + 1; }
+		if instant(field(row, "started_at")) == now { now = now + 1; }
 		put(body, "ended_at", j_text(iso(now)));
 	}
 	if j_kind(j_get(body, "ended_at")) != 2 { return field_error("ended_at"); }

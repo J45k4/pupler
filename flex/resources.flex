@@ -11,35 +11,67 @@ fn member_raw(name, id, user) {
 	return 0;
 }
 
-fn editor(name, member) {
+fn member_role(name, member) {
 	if !member { return 0; }
-	if shopping(name) { return m_eq(word(member, 2), "editor"); }
-	return word(member, 2) == 2;
+	let role = word(member, 2);
+	if !shopping(name) { return role; }
+	if m_eq(role, "editor") { return 2; }
+	if m_eq(role, "viewer") { return 1; }
+	return 0;
 }
 
-fn member_for(name, row) {
-	let id = ident(row);
-	if is_list_item(name) { id = j_integer(row, list_key(name)); }
-	return member_raw(name, id, user_id());
+fn list_access(name, list, actor, member, edit) {
+	return policy_list(actor, list, word(member, 1), word(member, 0), member_role(name, member), edit);
 }
 
-fn visible(name, row) {
-	if !viewer || !row { return 0; }
-	if is_list(name) || is_list_item(name) { return member_for(name, row) != 0; }
-	if m_eq(name, "time_entries") { return admin() || j_integer(row, "user_id") == user_id(); }
-	if contains_word("user_api_keys oauth_grants passkeys time_quick_actions", name) { return j_integer(row, "user_id") == user_id(); }
-	if contains_word("users external_integrations import_schedules jobs", name) { return admin() && !api_key; }
-	return 1;
+fn list_member(name, list, actor) {
+	return list_access(name, list, actor, member_raw(name, list, actor), 0);
 }
+
+fn list_id(name, row) {
+	if is_list_item(name) { return j_integer(row, list_key(name)); }
+	return ident(row);
+}
+
+fn member_for(name, row) { return member_raw(name, list_id(name, row), user_id()); }
+
+// Scans filter FlexDB rows before sorting, counting or paging. Detail reads
+// and edits use the same decisions on decoded records, including new items.
+fn record_access(name, row, raw) {
+	let actor = user_id();
+	if !web_require_login(actor) || (!row && !raw) { return 0; }
+	if is_list(name) || is_list_item(name) {
+		if !raw { return list_member(name, list_id(name, row), actor); }
+		if is_list(name) { return list_member(name, word(raw, 0), actor); }
+		return list_member(name, word(raw, 1), actor);
+	}
+	if m_eq(name, "time_entries") {
+		let owner = j_integer(row, "user_id");
+		if raw { owner = word(raw, 1); }
+		return policy_time_visible(actor, owner, admin());
+	}
+	if contains_word("user_api_keys oauth_grants passkeys time_quick_actions", name) {
+		let owner = j_integer(row, "user_id");
+		if raw { owner = raw_field(name, raw, "user_id"); }
+		return web_require_owner(actor, owner);
+	}
+	let guard = resource_info(name, "guard");
+	if m_eq(guard, "admin-browser") { return admin_session(); }
+	return m_eq(guard, "login");
+}
+
+fn visible(name, row) { return record_access(name, row, 0); }
+fn raw_visible(name, raw) { return record_access(name, 0, raw); }
 
 fn may_edit(name, row) {
+	if !row { return 0; }
+	if is_list(name) || is_list_item(name) { return list_access(name, list_id(name, row), user_id(), member_for(name, row), 1); }
 	if !visible(name, row) { return 0; }
-	if is_list(name) || is_list_item(name) { return editor(name, member_for(name, row)); }
 	if m_eq(name, "location_points") || m_eq(name, "tracks") {
 		if admin() { return 1; }
-		if j_integer(row, "added_by") != user_id() { return 0; }
+		if !web_require_owner(user_id(), j_integer(row, "added_by")) { return 0; }
 		let track = j_integer(row, "track_id");
-		return !track || word(raw_by_id("tracks", track), 4) == user_id();
+		return !track || web_require_owner(user_id(), word(raw_by_id("tracks", track), 4));
 	}
 	return !m_eq(name, "jobs");
 }
@@ -98,8 +130,8 @@ fn checked(name, col, node) {
 	if !m_len(text) && optional(type) { return nothing(); }
 	if !m_len(text) { return field_error(col); }
 	if starts(type, "timestamp") {
-		let ms = timestamp(text);
-		if ms < 0 { return field_error(col); }
+		let ms = instant(text);
+		if !valid_instant(ms) { return field_error(col); }
 		if !inventory_date(name, col) { text = iso(ms); }
 	}
 	return j_text(text);
@@ -112,7 +144,7 @@ fn set_default(row, name, value) {
 
 fn apply_body(name, row, body) {
 	let writable = resource_info(name, "writable");
-	if m_eq(name, "users") && admin() && !api_key { writable = m_cat(writable, " password_hash"); }
+	if m_eq(name, "users") && admin_session() { writable = m_cat(writable, " password_hash"); }
 	if !only_fields(body, writable) { return 0; }
 	let p = first(body);
 	while p {

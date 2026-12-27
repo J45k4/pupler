@@ -14,7 +14,7 @@ fn standard_base64(data, n) {
 	let size = (n + 2) / 3 * 4 + 1;
 	if size > 65536 { return fail(400, "Credential too large."); }
 	let text = m_take(size);
-	return ffi_call(sodium_fn("sodium_bin2base64"), text, size, data, n, 1, 0);
+	return ffi_call(auth_sodium_fn("sodium_bin2base64"), text, size, data, n, 1, 0);
 }
 
 fn binary_base64(text, expected) {
@@ -31,8 +31,8 @@ fn binary_base64(text, expected) {
 		if c == 47 { store8(url + i, 95); }
 		i = i + 1;
 	}
-	if decoded_size(url) != expected { return 0; }
-	return decode_url(url);
+	if enc_base64url_size(url) != expected { return 0; }
+	return enc_base64url_decode(url);
 }
 
 fn init_credentials() {
@@ -67,7 +67,7 @@ fn seal_bytes(input, n, iv, tag, encrypt) {
 fn seal_credentials(secret) {
 	let iv = m_take(12);
 	let tag = m_take(16);
-	ffi_call(sodium_fn("randombytes_buf"), iv, 12, 0, 0, 0, 0);
+	ffi_call(auth_sodium_fn("randombytes_buf"), iv, 12, 0, 0, 0, 0);
 	let data = j_object();
 	j_add(data, "api_key", j_text(secret));
 	let plain = j_encode(data);

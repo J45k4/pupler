@@ -75,7 +75,7 @@ fn store_image(type, filename, data, n) {
 
 fn upload_pictures(name, raw) {
 	if request_csrf && !secure_equal(request_csrf, csrf) { return denied(); }
-	let parts = mono_mp_open(web_type, request_bytes, web_length, 32);
+	let parts = mono_mp_open(web_type, web_body, web_length, 32);
 	if !parts { return fail(400, "Expected a multipart image upload."); }
 	let many = has_gallery(name);
 	let file = 0;

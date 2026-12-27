@@ -1,7 +1,7 @@
 import "core.flex";
+import "auth/rate.flex";
 
 global trusted_proxies = 0;
-global forwarded_for = 0;
 global rate_slots = 0;
 
 fn address_text(family, bytes) {
@@ -31,18 +31,17 @@ fn init_limits() {
 		}
 		part = next(part);
 	}
-	rate_slots = m_take(512 * 72);
-	let i = 0;
-	while i < 512 { store64(rate_slots + i * 72, 0); i = i + 1; }
+	rate_slots = auth_rate_table(512, 2);
 	return 1;
 }
 
 // Only the registration and password rate limits use this value. The
 // configured public origin is always independent of forwarding headers.
 fn request_source() {
+	let forwarded_for = web_request_header("x-forwarded-for");
 	let addr = m_take(24);
 	store64(addr, 16);
-	if syscall(52, load64(request_slot), addr + 8, addr, 0, 0, 0) { return "unknown"; }
+	if syscall(52, web_fd(), addr + 8, addr, 0, 0, 0) { return "unknown"; }
 	let peer = address_text(2, addr + 12);
 	if !peer { return "unknown"; }
 	if !forwarded_for || !j_get(trusted_proxies, peer) { return peer; }
@@ -58,23 +57,7 @@ fn request_source() {
 	return peer;
 }
 
-// A slot stores a window end, password failures, registrations and a
-// canonical address. Saturation blocks new sources until a slot expires.
+// Two independent counters per source, password failures and registrations.
 fn request_rate() {
-	let now = m_now();
-	let source = request_source();
-	let free = 0;
-	let i = 0;
-	while i < 512 {
-		let slot = rate_slots + i * 72;
-		if load64(slot) <= now { if !free { free = slot; } }
-		else if m_eq(slot + 24, source) { return slot; }
-		i = i + 1;
-	}
-	if !free { return 0; }
-	store64(free, now + 60000);
-	store64(free + 8, 0);
-	store64(free + 16, 0);
-	m_copy(free + 24, source, m_len(source) + 1);
-	return free;
+	return auth_rate_slot(rate_slots, request_source(), m_now(), 60000);
 }

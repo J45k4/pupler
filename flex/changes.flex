@@ -162,7 +162,7 @@ fn validate(name, before, row, body) {
 	}
 	if m_eq(name, "meal_plan_items") {
 		let date = field(row, "planned_date");
-		if m_len(date) != 10 || timestamp(m_cat(date, "T00:00:00Z")) < 0 { return field_error("planned_date"); }
+		if !dt_valid_day(dt_day_number(date)) { return field_error("planned_date"); }
 	}
 	if j_kind(j_get(row, "servings")) == 1 && j_integer(row, "servings") <= 0 { return field_error("servings"); }
 	if m_eq(name, "receipts") {
@@ -208,7 +208,7 @@ fn change(name, id, body) { return write_resource(name, id, body, 0); }
 
 fn write_resource(name, id, body, replace) {
 	if m_eq(name, "jobs") { return fail(405, "Jobs are read-only."); }
-	if contains_word("users external_integrations import_schedules", name) && (!admin() || api_key) { return denied(); }
+	if m_eq(resource_info(name, "guard"), "admin-browser") && !admin_session() { return denied(); }
 	let raw = 0;
 	let row = j_object();
 	if id {

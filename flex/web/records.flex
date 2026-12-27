@@ -256,7 +256,10 @@ fn related_sections(parent, name, row) {
 	return 0;
 }
 
-fn can_add(name) { return !m_eq(name, "jobs"); }
+fn can_add(name) {
+	if m_eq(name, "external_integrations") { return api_visible("POST", "/api/external-integrations/clockify"); }
+	return api_visible("POST", m_cat("/api", route(name)));
+}
 
 fn record_actions(parent, name, row) {
 	let path = m_cat("/api", detail_route(name, ident(row)));
@@ -283,7 +286,7 @@ fn record_actions(parent, name, row) {
 		attr(sel, "aria-label", "Source project");
 		submit(merge, "Merge into this project", "quiet");
 	}
-	if can_add(name) && (!m_eq(name, "users") || ident(row) != user_id()) {
+	if api_visible("DELETE", path) && (!m_eq(name, "users") || ident(row) != user_id()) {
 		let dest = route(name);
 		if m_eq(name, "time_entries") && m_len(web_get("week")) { dest = calendar_return(); }
 		remove_action(controls, path, dest);
@@ -292,7 +295,7 @@ fn record_actions(parent, name, row) {
 }
 
 fn record_page(parent, name, part) {
-	if contains_word("users external_integrations import_schedules jobs", name) && !admin() { return denied(); }
+	if !api_visible("GET", m_cat("/api", route(name))) { return denied(); }
 	let text = resource_info(name, "title");
 	if part {
 		if next(part) { return missing(); }
@@ -374,7 +377,7 @@ fn overview_list(parent, name) {
 	while i < count(lists) && !editable {
 		let id = word(at(lists, i), 0);
 		let member = member_raw(name, id, user_id());
-		if editor(name, member) && !word(member, 3) { editable = id; }
+		if list_access(name, id, user_id(), member, 1) && !word(member, 3) { editable = id; }
 		i = i + 1;
 	}
 	let items = item_table(name);
@@ -389,7 +392,7 @@ fn overview_list(parent, name) {
 		i = i - 1;
 		let raw = at(rows, i);
 		let member = member_raw(name, word(raw, 1), user_id());
-		if member && !word(member, 3) {
+		if list_access(name, word(raw, 1), user_id(), member, 0) && !word(member, 3) {
 			let pending = raw_field(items, raw, "status") == 1;
 			if shopping(name) { pending = !raw_field(items, raw, "done") && !raw_field(items, raw, "removed_at"); }
 			if pending { list_item(card, items, record(items, raw)); shown = shown + 1; }

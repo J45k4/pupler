@@ -214,9 +214,9 @@ fn cli_query(path) {
 	let flag = first(cli_flags);
 	if flag { m_text(out, "?"); }
 	while flag {
-		m_text(out, url_encode(key(flag)));
+		m_text(out, enc_url_component(key(flag)));
 		m_text(out, "=");
-		m_text(out, url_encode(j_value(flag)));
+		m_text(out, enc_url_component(j_value(flag)));
 		flag = next(flag);
 		if flag { m_text(out, "&"); }
 	}

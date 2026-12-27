@@ -27,8 +27,8 @@ fn group_bucket(index, id) {
 
 fn receipt_path(view) {
 	let path = m_cat("/receipts?", view);
-	if m_len(web_get("q")) { path = m_cat(path, m_cat("&q=", url_encode(web_get("q")))); }
-	if m_len(web_get("before")) { path = m_cat(path, m_cat("&before=", url_encode(web_get("before")))); }
+	if m_len(web_get("q")) { path = m_cat(path, m_cat("&q=", enc_url_component(web_get("q")))); }
+	if m_len(web_get("before")) { path = m_cat(path, m_cat("&before=", enc_url_component(web_get("before")))); }
 	return path;
 }
 
@@ -146,9 +146,9 @@ fn receipt_filters(parent) {
 	option(control, "null", "Ungrouped", m_eq(group, "null"));
 	let newest = "";
 	if m_len(web_get("before")) {
-		let end = timestamp(web_get("before"));
-		if end <= 0 { return field_error("before"); }
-		newest = date_part(end - 1, "%Y-%m-%d", 1);
+		let end = instant(web_get("before"));
+		if !valid_instant(end) || !valid_instant(end - 1) { return field_error("before"); }
+		newest = date_part(end - 1, "%04Y-%m-%d", 1);
 	}
 	let date = input(field_box(filters, "Through"), "newest", "text", newest, "d.m.yyyy");
 	attr(date, "data-date", "day");
