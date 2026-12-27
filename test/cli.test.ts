@@ -14,6 +14,9 @@ type CliResult = {
 
 const runningServers: TestServer[] = []
 const tempDirs: string[] = []
+const nativeCli = process.env.PUPLER_TEST_CLI === "flex"
+const cliCommand = nativeCli ? ["dist/pupler-cli-flex"] : ["bun", "./cli/cli.ts"]
+const cliExample = nativeCli ? "pupler-cli-flex" : "bun ./cli/cli.ts"
 
 const startServer = async () => {
 	const server = await TestServer.start()
@@ -37,6 +40,7 @@ const runCli = async (
 ): Promise<CliResult> => {
 	const env = { ...process.env }
 	delete env.PUPLER_CONFIG_PATH
+	delete env.PUPLER_API_KEY
 	if (options.includeEnvBaseUrl === false) {
 		delete env.PUPLER_BASE_URL
 	} else if (options.baseUrl) {
@@ -48,7 +52,7 @@ const runCli = async (
 	env.PUPLER_USERNAME = "test"
 	env.PUPLER_PASSWORD = "test-password"
 
-	const child = Bun.spawn(["bun", "./cli/cli.ts", ...args], {
+	const child = Bun.spawn([...cliCommand, ...args], {
 		cwd: projectRoot,
 		env,
 		stdout: "pipe",
@@ -88,10 +92,10 @@ describe("Pupler CLI", () => {
 		expect(help.stdout).toContain("--product-id <integer|null>")
 		expect(help.stdout).toContain("--receipt-item-id <integer|null>")
 		expect(help.stdout).toContain(
-			"bun ./cli/cli.ts inventory-items update 7 --product-id 42",
+			`${cliExample} inventory-items update 7 --product-id 42`,
 		)
 		expect(help.stdout).toContain(
-			"bun ./cli/cli.ts inventory-items update 7 --receipt-item-id null",
+			`${cliExample} inventory-items update 7 --receipt-item-id null`,
 		)
 		expect(help.stdout).toContain("--expires-at 2026-05-01T00:00:00.000Z")
 	})

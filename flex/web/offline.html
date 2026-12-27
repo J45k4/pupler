@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width,initial-scale=1">
+	<title>On this device · Pupler</title>
+	<link rel="icon" href="/favicon.png">
+	<link rel="stylesheet" href="/style.css">
+	<script type="module" src="/device.js"></script>
+</head>
+<body>
+	<main id="device">
+		<header class="device-head">
+			<a href="/" class="brand"><img src="/favicon.png" alt="">Pupler</a>
+			<a href="/" class="text-link">Back to app</a>
+		</header>
+		<section id="device-status" class="card" role="status">Opening your saved copy…</section>
+		<nav class="tabs" aria-label="On this device">
+			<a href="#timer">Timer</a><a href="#reports">Reports</a><a href="#shopping">Shopping</a><a href="#pending">Changes</a>
+		</nav>
+		<div id="device-view"></div>
+		<div id="message" role="alert" hidden></div>
+	</main>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
-import type { TestServer } from "./test-server"
+import { nativeServer, type TestServer } from "./test-server"
 
 export const mcpTestHelpers = (current: () => TestServer) => {
 	const hash = (value: string) => createHash("sha256").update(value).digest("hex")
@@ -24,8 +24,12 @@ export const mcpTestHelpers = (current: () => TestServer) => {
 		expect(start.status).toBe(303)
 		const location = start.headers.get("location")!
 		const request = new URL(location, current().baseUrl).searchParams.get("request")!
-		const consent = await fetch(`${current().baseUrl}${location}`, { headers: { Cookie: cookie }, redirect: "manual" })
+		const consent = await fetch(`${current().baseUrl}${location}`, { headers: { Cookie: cookie, Accept: nativeServer ? "application/json" : "text/html" }, redirect: "manual" })
 		expect(consent.status).toBe(200)
+		if (nativeServer) {
+			const { csrf } = await consent.json() as { csrf: string }
+			return { ...values, verifier, request, csrf, cookie }
+		}
 		await consent.body?.cancel()
 		// Provision the one-time form secret directly; test API behavior, not rendered HTML.
 		const csrf = "test-form-secret"

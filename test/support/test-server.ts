@@ -70,6 +70,8 @@ export const waitForHealth = async (baseUrl: string, timeoutMs = 5000) => {
 	throw new Error(`Server did not become healthy within ${timeoutMs}ms`)
 }
 
+export const nativeServer = process.env.PUPLER_TEST_SERVER === "flex"
+
 export class TestServer {
 	readonly baseUrl: string
 	readonly dbPath: string
@@ -84,17 +86,19 @@ export class TestServer {
 		this.filesPath = server.filesPath
 		this.process = server.process
 		this.tempDir = server.tempDir
+		this.sessionCookie = server.sessionCookie
 	}
 
-	static async start(options: { publicOrigin?: string; trustedProxyIps?: string } = {}) {
+	static async start(options: { publicOrigin?: string; trustedProxyIps?: string; listEditor?: boolean; seed?: (db: Database) => void } = {}): Promise<TestServer> {
 		const port = await getFreePort()
 		const tempDir = mkdtempSync(join(tmpdir(), "pupler-e2e-"))
-		const dbPath = join(tempDir, "pupler.sqlite")
+		const fixture = join(tempDir, "pupler.sqlite")
+		const dbPath = nativeServer ? join(tempDir, "pupler.flexdb") : fixture
 		mkdirSync(tempDir, { recursive: true })
-		applyTestSchema(dbPath)
+		applyTestSchema(fixture)
 		const now = new Date().toISOString()
 		const passwordHash = await Bun.password.hash("test-password")
-		const seedDb = new Database(dbPath, { create: true })
+		const seedDb = new Database(fixture, { create: true })
 		try {
 			seedDb.exec("PRAGMA foreign_keys = ON;")
 			seedDb
@@ -102,14 +106,30 @@ export class TestServer {
 					"INSERT INTO users (name, username, email, password_hash, is_admin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
 				)
 				.run("Test Admin", "test", null, passwordHash, 1, now, now)
+			if (options.listEditor) {
+				seedDb.run("INSERT INTO shopping_list_members(shopping_list_id,user_id,role,created_at) VALUES (1,1,'editor',?)", [now])
+				seedDb.run("INSERT INTO todo_list_members(todo_list_id,user_id,role,created_at) VALUES (1,1,2,?)", [now])
+			}
+			options.seed?.(seedDb)
 		} finally {
 			seedDb.close()
 		}
 
-		const child = Bun.spawn(["bun", "src/main.ts"], {
+		// Start both implementations from the same migrated data. Native
+		// onboarding creates starter memberships that this fixture omits.
+		if (nativeServer) {
+			const imported = Bun.spawnSync(["dist/pupler-import", fixture, dbPath], { cwd: projectRoot })
+			if (imported.exitCode !== 0) {
+				rmSync(tempDir, { force: true, recursive: true })
+				throw new Error(imported.stderr.toString())
+			}
+		}
+		const command = nativeServer ? ["dist/pupler-flex", String(port), dbPath] : ["bun", "src/main.ts"]
+		const child = Bun.spawn(command, {
 			cwd: projectRoot,
 			env: {
 				...process.env,
+				...(nativeServer ? { TZ: "UTC", PUPLER_ENCRYPTION_KEY: "", PUPLER_FLEX_JOBS: "" } : {}),
 				PUBLIC_ORIGIN: options.publicOrigin,
 				TRUSTED_PROXY_IPS: options.trustedProxyIps,
 				PORT: String(port),
@@ -146,7 +166,7 @@ export class TestServer {
 			if (!loginResponse.ok) throw new Error(await loginResponse.text())
 			const cookie = loginResponse.headers
 				.get("set-cookie")
-				?.match(/pupler_session=[^;]+/)?.[0]
+				?.match(nativeServer ? /pupler_flex_session=[^;]+/ : /pupler_session=[^;]+/)?.[0]
 			if (!cookie)
 				throw new Error(
 					"Test setup did not return a session cookie",
@@ -154,6 +174,7 @@ export class TestServer {
 			server.sessionCookie = cookie
 			return server
 		} catch (error) {
+			await server.close()
 			const stderr = await new Response(child.stderr).text()
 			throw new Error(`${String(error)}\n${stderr}`.trim())
 		}

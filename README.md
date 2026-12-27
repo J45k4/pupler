@@ -2,6 +2,9 @@
 
 Pupler is a service for managing stuff, built with Bun and SQLite.
 
+The [Flexscript port](docs/flexscript.md) runs alongside it on
+`http://localhost:5996` with Monolith and a separate FlexDB file.
+
 ## Documentation
 
 - [Development](docs/development.md) — install dependencies, migrate, and run locally.

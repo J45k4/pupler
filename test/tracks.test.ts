@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test"
-import { Database } from "bun:sqlite"
 import { TestServer } from "./support/test-server"
 
 let server: TestServer | null = null
@@ -68,12 +67,10 @@ test("track metadata and filters reject invalid input and preserve sequence uniq
 test("users cannot append to or detach points from another user's track", async () => {
     server = await TestServer.start()
     const track = await server.call<Track>("/api/tracks", { method: "POST", body: { name: "Admin route" } })
-    const sqlite = new Database(server.dbPath)
-    const now = new Date().toISOString()
-    sqlite.query("INSERT INTO users (name, username, password_hash, is_admin, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)").run("Other", "other", await Bun.password.hash("password"), now, now)
-    sqlite.close()
+    const account = await server.call("/api/users", { method: "POST", body: { name: "Other", username: "other", password: "password" } })
+    expect(account.response.status).toBe(201)
     const login = await server.call("/api/auth/login", { method: "POST", body: { username: "other", password: "password" } })
-    const headers = { cookie: login.response.headers.get("set-cookie")!.match(/pupler_session=[^;]+/)![0] }
+    const headers = { cookie: login.response.headers.get("set-cookie")!.split(";")[0]! }
     expect((await server.call("/api/tracks", { headers: { cookie: "" } })).response.status).toBe(401)
     for (const method of ["PATCH", "PUT", "DELETE"]) expect((await server.call(`/api/tracks/${track.body.id}`, { method, headers, ...(method === "DELETE" ? {} : { body: { name: "Changed" } }) })).response.status).toBe(403)
     expect((await server.call("/api/location-points", { method: "POST", headers, body: { latitude: 0, longitude: 0, track_id: track.body.id, sequence: 0 } })).response.status).toBe(403)

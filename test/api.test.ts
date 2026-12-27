@@ -86,11 +86,21 @@ import {
 } from "../src/config"
 import { setDatabase } from "../src/db"
 import { applyTestSchema } from "./support/test-db"
+import { nativeServer, TestServer } from "./support/test-server"
 
+// Only contract tests run over the native HTTP server. Tests using Prisma,
+// disk paths, Bun handlers or the release version exercise Bun directly.
+const bunTest = nativeServer ? test.skip : test
+let httpServer: Promise<TestServer> | undefined
 const dbs: ReturnType<typeof openDatabase>[] = []
 const tempDirs: string[] = []
 
 afterEach(async () => {
+	if (httpServer) {
+		const running = httpServer
+		httpServer = undefined
+		await (await running).close()
+	}
 	const db = dbs.pop()
 	if (db) {
 		await closeDatabase(db)
@@ -102,7 +112,7 @@ afterEach(async () => {
 	}
 })
 
-const createRoutes = () => {
+const createBunRoutes = () => {
 	const tempDir = mkdtempSync(join(tmpdir(), "pupler-api-"))
 	const dbPath = join(tempDir, "pupler.sqlite")
 	const filesPath = join(tempDir, "files")
@@ -192,12 +202,25 @@ const createRoutes = () => {
 	}
 }
 
+const createRoutes = () => {
+	if (!nativeServer) return createBunRoutes()
+	httpServer = TestServer.start({ listEditor: true })
+	return httpServer
+}
+
 const request = async (
 	routes: ReturnType<typeof createRoutes>,
 	path: string,
 	options: RequestInit = {},
 	params: Record<string, string> = {},
 ) => {
+	if (routes instanceof Promise) {
+		const server = await routes
+		const headers = new Headers(options.headers)
+		if (!headers.has("Cookie") && !headers.has("Authorization")) headers.set("Cookie", server.sessionCookie)
+		return fetch(server.baseUrl + path, { ...options, headers })
+	}
+
 	const url = new URL(`http://localhost${path}`)
 	const pathname = url.pathname
 	const routeKey = pathname.match(/^\/api\/todo-lists\/\d+\/members\/\d+$/)
@@ -287,7 +310,7 @@ const request = async (
 }
 
 const waitForJobRecord = async (
-	routes: ReturnType<typeof createRoutes>,
+	routes: ReturnType<typeof createBunRoutes>,
 	jobId: number,
 ) => {
 	for (let index = 0; index < 50; index += 1) {
@@ -301,8 +324,8 @@ const waitForJobRecord = async (
 }
 
 describe("Pupler API", () => {
-	test("exposes the app version", async () => {
-		const routes = createRoutes()
+	bunTest("exposes the app version", async () => {
+		const routes = createBunRoutes()
 
 		const response = await request(routes, "/version")
 		expect(response.status).toBe(200)
@@ -311,8 +334,8 @@ describe("Pupler API", () => {
 		})
 	})
 
-	test("streams realtime job updates", async () => {
-		const routes = createRoutes()
+	bunTest("streams realtime job updates", async () => {
+		const routes = createBunRoutes()
 		const handler = routes.handlers["/api/jobs/events"]
 		const response = await handler(new Request("http://localhost/api/jobs/events"))
 		expect(response.status).toBe(200)
@@ -521,9 +544,9 @@ describe("Pupler API", () => {
 		})
 		expect(loginResponse.status).toBe(200)
 		const cookie = loginResponse.headers.get("set-cookie")
-		expect(cookie).toContain("pupler_session=")
+		expect(cookie).toContain(nativeServer ? "pupler_flex_session=" : "pupler_session=")
 		expect(cookie).toContain("HttpOnly")
-		expect(cookie).toContain("SameSite=Lax")
+		expect(cookie).toContain(nativeServer ? "SameSite=Strict" : "SameSite=Lax")
 		const loginBody = await loginResponse.json()
 		expect(loginBody.user.id).toBe(created.id)
 		expect(loginBody.user.username).toBe("alice")
@@ -1116,8 +1139,8 @@ describe("Pupler API", () => {
 		expect(stopped.ended_at).toBe("2026-05-26T14:00:00.000Z")
 	})
 
-	test("normalizes and initializes recurring import schedule times", async () => {
-		const routes = createRoutes()
+	bunTest("normalizes and initializes recurring import schedule times", async () => {
+		const routes = createBunRoutes()
 		const now = new Date().toISOString()
 		const integration = await routes.db.client.externalIntegration.create({
 			data: {
@@ -1195,8 +1218,8 @@ describe("Pupler API", () => {
 		).toBe("2026-10-25T07:00:00.000Z")
 	})
 
-	test("does not enqueue or execute imports for disabled integrations", async () => {
-		const routes = createRoutes()
+	bunTest("does not enqueue or execute imports for disabled integrations", async () => {
+		const routes = createBunRoutes()
 		const now = new Date().toISOString()
 		const integration = await routes.db.client.externalIntegration.create({
 			data: {
@@ -1251,8 +1274,8 @@ describe("Pupler API", () => {
 		)
 	})
 
-	test("edits Clockify values without exposing or replacing a stored API key", async () => {
-		const routes = createRoutes()
+	bunTest("edits Clockify values without exposing or replacing a stored API key", async () => {
+		const routes = createBunRoutes()
 		const originalKey = process.env.PUPLER_ENCRYPTION_KEY
 		process.env.PUPLER_ENCRYPTION_KEY = Buffer.from(
 			"0123456789abcdef0123456789abcdef",
@@ -1317,8 +1340,8 @@ describe("Pupler API", () => {
 		}
 	})
 
-	test("configures and runs Clockify imports through jobs and link tables", async () => {
-		const routes = createRoutes()
+	bunTest("configures and runs Clockify imports through jobs and link tables", async () => {
+		const routes = createBunRoutes()
 		const originalKey = process.env.PUPLER_ENCRYPTION_KEY
 		const originalFullHistoryStart =
 			process.env.PUPLER_CLOCKIFY_FULL_HISTORY_START
@@ -1637,8 +1660,8 @@ describe("Pupler API", () => {
 		}
 	})
 
-	test("deduplicates dry-run client, user, and project counts", async () => {
-		const routes = createRoutes()
+	bunTest("deduplicates dry-run client, user, and project counts", async () => {
+		const routes = createBunRoutes()
 		const originalKey = process.env.PUPLER_ENCRYPTION_KEY
 		const originalFetch = globalThis.fetch
 		process.env.PUPLER_ENCRYPTION_KEY = Buffer.from(
@@ -2189,8 +2212,8 @@ describe("Pupler API", () => {
 		expect(cleared.ingredient).toBeNull()
 	})
 
-	test("uploads and fetches a product picture", async () => {
-		const routes = createRoutes()
+	bunTest("uploads and fetches a product picture", async () => {
+		const routes = createBunRoutes()
 
 		const createResponse = await request(routes, "/api/products", {
 			method: "POST",
@@ -2268,8 +2291,8 @@ describe("Pupler API", () => {
 		).toBeNull()
 	})
 
-	test("uploads and fetches a purchase receipt picture", async () => {
-		const routes = createRoutes()
+	bunTest("uploads and fetches a purchase receipt picture", async () => {
+		const routes = createBunRoutes()
 
 		const createResponse = await request(routes, "/api/receipts", {
 			method: "POST",
@@ -2346,8 +2369,8 @@ describe("Pupler API", () => {
 		).toBeNull()
 	})
 
-	test("uploads and fetches multiple recipe images", async () => {
-		const routes = createRoutes()
+	bunTest("uploads and fetches multiple recipe images", async () => {
+		const routes = createBunRoutes()
 
 		const createResponse = await request(routes, "/api/recipes", {
 			method: "POST",
@@ -2454,8 +2477,8 @@ describe("Pupler API", () => {
 		).toBeNull()
 	})
 
-	test("uploads and fetches multiple inventory item images", async () => {
-		const routes = createRoutes()
+	bunTest("uploads and fetches multiple inventory item images", async () => {
+		const routes = createBunRoutes()
 
 		const createResponse = await request(routes, "/api/inventory-items", {
 			method: "POST",
@@ -2605,8 +2628,8 @@ describe("Pupler API", () => {
 		).toBeNull()
 	})
 
-	test("returns 404 when a stored product picture file is missing", async () => {
-		const routes = createRoutes()
+	bunTest("returns 404 when a stored product picture file is missing", async () => {
+		const routes = createBunRoutes()
 
 		const createResponse = await request(routes, "/api/products", {
 			method: "POST",
@@ -2667,7 +2690,7 @@ describe("Pupler API", () => {
 		expect(body.error).toBe("Product picture not found")
 	})
 
-	test("resolves data directories from DATA_PATH and DB_PATH", () => {
+	bunTest("resolves data directories from DATA_PATH and DB_PATH", () => {
 		expect(
 			resolveDatabasePath(undefined, { DATA_PATH: "/srv/pupler" }),
 		).toBe("/srv/pupler/pupler.db")
@@ -2687,8 +2710,8 @@ describe("Pupler API", () => {
 		)
 	})
 
-	test("enables write-ahead logging for SQLite databases", () => {
-		const routes = createRoutes()
+	bunTest("enables write-ahead logging for SQLite databases", () => {
+		const routes = createBunRoutes()
 		const sqlite = new SQLiteDatabase(routes.db.dbPath, { readonly: true, strict: true })
 		try {
 			expect(sqlite.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" })
@@ -3892,8 +3915,9 @@ describe("Pupler API", () => {
 		const password = "shopping-share-password"
 		const passwordHash = await Bun.password.hash(password)
 		const createUser = async (username: string) => {
-			const now = new Date().toISOString()
-			const user = await routes.db.client.user.create({ data: { name: username, username, password_hash: passwordHash, is_admin: false, created_at: now, updated_at: now } })
+			const created = await request(routes, "/api/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: username, username, password_hash: passwordHash, is_admin: false }) })
+			expect(created.status).toBe(201)
+			const user = await created.json()
 			const response = await request(routes, "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) })
 			expect(response.status).toBe(200)
 			return { id: user.id, cookie: response.headers.get("set-cookie")!.split(";")[0]! }
@@ -3986,7 +4010,7 @@ describe("Pupler API", () => {
 		expect((await asUser(alice.cookie, removablePath)).status).toBe(404)
 		expect((await asUser(bob.cookie, removablePath)).status).toBe(404)
 		expect((await asUser(alice.cookie, `/api/shopping-list-items/${removableItem.id}`)).status).toBe(404)
-		expect(await routes.db.client.shoppingListMember.count({ where: { shopping_list_id: removable.id } })).toBe(0)
+		if (!(routes instanceof Promise)) expect(await routes.db.client.shoppingListMember.count({ where: { shopping_list_id: removable.id } })).toBe(0)
 		expect((await asUser(alice.cookie, listPath)).status).toBe(200)
 		expect((await asUser("pupler_session=invalid", listPath)).status).toBe(401)
 		expect((await asUser("pupler_session=invalid", "/api/shopping-list-items")).status).toBe(401)
@@ -3997,8 +4021,9 @@ describe("Pupler API", () => {
 		const password = "todo-share-password"
 		const passwordHash = await Bun.password.hash(password)
 		const createUser = async (username: string) => {
-			const now = new Date().toISOString()
-			const user = await routes.db.client.user.create({ data: { name: username, username, password_hash: passwordHash, is_admin: false, created_at: now, updated_at: now } })
+			const created = await request(routes, "/api/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: username, username, password_hash: passwordHash, is_admin: false }) })
+			expect(created.status).toBe(201)
+			const user = await created.json()
 			const response = await request(routes, "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) })
 			expect(response.status).toBe(200)
 			return { id: user.id, cookie: response.headers.get("set-cookie")!.split(";")[0]! }
@@ -4098,7 +4123,7 @@ describe("Pupler API", () => {
 		expect((await asUser(alice.cookie, removablePath)).status).toBe(404)
 		expect((await asUser(bob.cookie, removablePath)).status).toBe(404)
 		expect((await asUser(alice.cookie, `/api/todos/${removableItem.id}`)).status).toBe(404)
-		expect(await routes.db.client.todoListMember.count({ where: { todo_list_id: removable.id } })).toBe(0)
+		if (!(routes instanceof Promise)) expect(await routes.db.client.todoListMember.count({ where: { todo_list_id: removable.id } })).toBe(0)
 		expect((await asUser(alice.cookie, listPath)).status).toBe(200)
 		expect((await asUser("pupler_session=invalid", listPath)).status).toBe(401)
 		expect((await asUser("pupler_session=invalid", "/api/todos")).status).toBe(401)

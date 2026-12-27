@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test"
-import { Database } from "bun:sqlite"
 import { TestServer } from "./support/test-server"
 
 type Location = { id: number; name: string; notes: string | null; latitude: number; longitude: number; added_by: number; added_by_user: { id: number; name: string }; created_at: string }
@@ -46,12 +45,10 @@ test("location reads require login and writes require the creator or admin", asy
     expect((await server.call("/api/locations", { method: "POST", headers: { cookie: "" }, body: point })).response.status).toBe(401)
     const created = await server.call<Location>("/api/locations", { method: "POST", body: point })
     const path = `/api/locations/${created.body.id}`
-    const sqlite = new Database(server.dbPath)
-    const now = new Date().toISOString()
-    sqlite.query("INSERT INTO users (name, username, password_hash, is_admin, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)").run("Other", "other", await Bun.password.hash("password"), now, now)
-    sqlite.close()
+    const account = await server.call("/api/users", { method: "POST", body: { name: "Other", username: "other", password: "password" } })
+    expect(account.response.status).toBe(201)
     const login = await server.call("/api/auth/login", { method: "POST", body: { username: "other", password: "password" } })
-    const cookie = login.response.headers.get("set-cookie")!.match(/pupler_session=[^;]+/)![0]
+    const cookie = login.response.headers.get("set-cookie")!.split(";")[0]!
     const headers = { cookie }
     expect((await server.call(path, { headers })).response.status).toBe(200)
     for (const method of ["PATCH", "PUT", "DELETE"]) {

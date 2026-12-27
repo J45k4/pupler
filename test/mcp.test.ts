@@ -4,16 +4,30 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { TestServer } from "./support/test-server"
+import { nativeServer, TestServer } from "./support/test-server"
 import { receiptTotals } from "../src/mcp/receipts"
 
+// Direct SQLite, filesystem and TypeScript unit checks run on the Bun side.
+const bunTest = nativeServer ? test.skip : test
 let server: TestServer
 afterEach(async () => { await server?.close() })
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64")
 const { hash, sql, postForm, client, registerClient, pendingAuthorization, approve, connect, rpc, tool } = mcpTestHelpers(() => server)
 const receiptInput = (key: string = crypto.randomUUID()) => ({ store_name: "Test shop", purchased_at: "2026-09-26T12:30:00Z", currency: "EUR", total_amount: 5, idempotency_key: key, lines: [{ new_product: { name: "Milk", category: "food", default_unit: "pcs", is_perishable: true }, quantity: 2, unit: "pcs", unit_price: 2.5, line_total: 5 }] })
 
-test("registration limits each trusted proxy client separately", async () => {
+const flourReferences = async (other: string) => {
+	const post = async (path: string, body: Record<string, unknown>) => {
+		const result = await server.call<{ id: number }>(path, { method: "POST", body })
+		expect(result.response.status).toBe(201)
+		return result.body.id
+	}
+	const ingredientId = await post("/api/ingredients", { name: "Flour" })
+	const otherIngredientId = await post("/api/ingredients", { name: other })
+	const productId = await post("/api/products", { ingredient_id: ingredientId, name: "Wheat flour", category: "food", is_perishable: false })
+	return { ingredientId, otherIngredientId, productId }
+}
+
+bunTest("registration limits each trusted proxy client separately", async () => {
 	server = await TestServer.start({ trustedProxyIps: "127.0.0.1" })
 	for (let index = 0; index < 20; index++) expect((await registerClient("198.51.100.10")).status).toBe(201)
 	expect((await registerClient("198.51.100.99, 198.51.100.10")).status).toBe(429)
@@ -21,7 +35,7 @@ test("registration limits each trusted proxy client separately", async () => {
 	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM oauth_clients").get() as { count: number })).toEqual({ count: 21 })
 }, 20000)
 
-test("registration ignores forwarded addresses from untrusted peers", async () => {
+bunTest("registration ignores forwarded addresses from untrusted peers", async () => {
 	server = await TestServer.start()
 	for (let index = 0; index < 20; index++) expect((await registerClient(`198.51.100.${index + 1}`)).status).toBe(201)
 	expect((await registerClient("198.51.100.99")).status).toBe(429)
@@ -54,7 +68,7 @@ test("OAuth discovery, SDK initialization, browser authorization, PKCE, refresh 
 	expect((await tool(next.access_token, "get_account")).response.status).toBe(401)
 }, 20000)
 
-test("OAuth rejects wrong redirects, PKCE, resource, consent forgery, code replay and expired tokens", async () => {
+bunTest("OAuth rejects wrong redirects, PKCE, resource, consent forgery, code replay and expired tokens", async () => {
 	server = await TestServer.start()
 	const registered = await client()
 	const bad = await fetch(`${server.baseUrl}/oauth/authorize?${new URLSearchParams({ client_id: registered.client_id, redirect_uri: "https://evil.example/callback" })}`, { redirect: "manual" })
@@ -79,6 +93,36 @@ test("OAuth rejects wrong redirects, PKCE, resource, consent forgery, code repla
 	expect((await fetch(`${server.baseUrl}/mcp`, { headers: { Cookie: server.sessionCookie } })).status).toBe(401)
 }, 20000)
 
+test("receipt totals round weighted products once at currency precision", async () => {
+	server = await TestServer.start()
+	const { access_token } = await connect()
+	for (const [quantity, unit_price, expected] of [
+		[0.0001, 49.9982, 0], [0.001, 4.9997, 0], [0.0001, -49.9968, 0],
+		[0.419, 2.4463, 1.02], [0.419, -2.4463, -1.02], [0.419, 2.4464, 1.03],
+		[1, 1.004988, 1], [0.000001, 1000000, 1], [1000000, 0.000001, 1],
+	] as const) {
+		const input = receiptInput()
+		// 0.419 × 2.4463 is 1.0249997. Rounding to six decimal places first changes the nearest cent.
+		const line = { new_product: { ...input.lines[0]!.new_product, name: "Flour", default_unit: "kg" }, quantity, unit: "kg", unit_price }
+		const result = await tool(access_token, "create_receipt", { ...input, total_amount: expected, lines: [line] })
+		const receipt = result.body.result.structuredContent
+		expect(receipt.totals).toMatchObject({ calculated_total: expected, difference: 0, warnings: [] })
+		const saved = await tool(access_token, "get_receipt", { receipt_id: receipt.id })
+		expect(saved.body.result.structuredContent.totals).toEqual(receipt.totals)
+	}
+}, 20000)
+
+test("matching purchase and discount cancel at each currency precision", async () => {
+	server = await TestServer.start()
+	const { access_token } = await connect()
+	for (const currency of ["JPY", "EUR", "KWD", "CLF"]) {
+		const input = receiptInput()
+		const lines = [1, -1].map(sign => ({ new_product: { ...input.lines[0]!.new_product, name: sign > 0 ? "Purchase" : "Discount" }, quantity: 0.5, unit: "kg", unit_price: sign * 2.01 }))
+		const result = await tool(access_token, "create_receipt", { ...input, currency, total_amount: 0, lines })
+		expect(result.body.result.structuredContent.totals).toMatchObject({ calculated_total: 0, difference: 0, warnings: [] })
+	}
+}, 20000)
+
 test("receipt import saves original image and lines atomically, retries safely and supports editing", async () => {
 	server = await TestServer.start()
 	const connection = await connect()
@@ -97,7 +141,7 @@ test("receipt import saves original image and lines atomically, retries safely a
 	const retried = await tool(connection.access_token, "create_receipt", input)
 	expect(retried.body.result.structuredContent.id).toBe(receipt.id)
 	expect((await tool(connection.access_token, "create_receipt", { ...input, store_name: "Different" })).body.result.isError).toBe(true)
-	expect(sql(db => db.query("SELECT count(*) AS n FROM receipts").get())).toEqual({ n: 1 })
+	expect((await server.call("/api/receipts")).body).toHaveLength(1)
 	// Binary responses are verified through fetch; the app's authenticated endpoint serves the same bytes.
 	const original = await fetch(`${server.baseUrl}/api/receipts/${receipt.id}/picture`, { headers: { Cookie: server.sessionCookie } })
 	expect(Buffer.from(await original.arrayBuffer())).toEqual(png)
@@ -118,7 +162,7 @@ test("receipt import saves original image and lines atomically, retries safely a
 	expect((await tool(connection.access_token, "delete_receipt", { receipt_id: receipt.id })).body.result.structuredContent.success).toBe(true)
 }, 20000)
 
-test("invalid lines roll back product, receipt and image claims; upload checks ownership, bytes and expiry", async () => {
+bunTest("invalid lines roll back product, receipt and image claims; upload checks ownership, bytes and expiry", async () => {
 	server = await TestServer.start()
 	const connection = await connect()
 	const upload = (await tool(connection.access_token, "prepare_receipt_image_upload", { filename: "receipt.png", content_type: "image/png" })).body.result.structuredContent
@@ -140,7 +184,7 @@ test("invalid lines roll back product, receipt and image claims; upload checks o
 	expect(existsSync(join(server.filesPath, path.path))).toBe(false)
 }, 20000)
 
-test("OAuth scope and connection ownership checks prevent privilege escalation and revocation stops uploads", async () => {
+bunTest("OAuth scope and connection ownership checks prevent privilege escalation and revocation stops uploads", async () => {
 	server = await TestServer.start()
 	const read = await connect("receipts:read products:read")
 	expect((await tool(read.access_token, "create_receipt", receiptInput())).response.status).toBe(403)
@@ -317,7 +361,7 @@ test("shopping list MCP denies content and sharing mutations to viewers and read
 	expect((await tool(readOnly.access_token, "create_shopping_list", { name: "No" })).response.status).toBe(403)
 	expect((await tool(owner.access_token, "get_shopping_list", { list_id: listId })).body.result.structuredContent).toMatchObject({ name: "Shared", members: [{ role: "editor" }, { role: "viewer" }] })
 	expect((await tool(owner.access_token, "get_shopping_list_item", { item_id: itemId })).body.result.structuredContent).toMatchObject({ name: "Milk", done: false, removed_at: null })
-	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM shopping_list_items WHERE shopping_list_id = ?").get(listId))).toEqual({ count: 1 })
+	expect((await server.call(`/api/shopping-list-items?shopping_list_id=${listId}&removed=all`)).body).toHaveLength(1)
 }, 20000)
 
 test("shopping list MCP rejects invalid items, duplicate sharing and missing resources without changing data", async () => {
@@ -325,13 +369,7 @@ test("shopping list MCP rejects invalid items, duplicate sharing and missing res
 	const { access_token: token } = await connect("shopping_lists:read shopping_lists:write")
 	const ownerId = (await tool(token, "get_account")).body.result.structuredContent.user.id
 	const listId = (await tool(token, "create_shopping_list", { name: "Shared" })).body.result.structuredContent.id
-	const refs = sql(db => {
-		const now = "2026-09-28T00:00:00Z"
-		const ingredientId = Number(db.query("INSERT INTO ingredients (name, created_at, updated_at) VALUES (?, ?, ?)").run("Flour", now, now).lastInsertRowid)
-		const otherIngredientId = Number(db.query("INSERT INTO ingredients (name, created_at, updated_at) VALUES (?, ?, ?)").run("Milk", now, now).lastInsertRowid)
-		const productId = Number(db.query("INSERT INTO products (ingredient_id, name, category, is_perishable, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(ingredientId, "Wheat flour", "food", 0, now, now).lastInsertRowid)
-		return { ingredientId, otherIngredientId, productId }
-	})
+	const refs = await flourReferences("Milk")
 	const created = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: "Guest", username: "guest", password: "guest" } })
 	expect(created.response.status).toBe(201)
 	const invalidItems = [
@@ -342,7 +380,7 @@ test("shopping list MCP rejects invalid items, duplicate sharing and missing res
 		{ list_id: listId, name: "Milk", ingredient_id: refs.otherIngredientId, product_id: refs.productId }
 	]
 	for (const args of invalidItems) expect((await tool(token, "create_shopping_list_item", args)).body.result.isError).toBe(true)
-	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM shopping_list_items WHERE shopping_list_id = ?").get(listId))).toEqual({ count: 0 })
+	expect((await server.call(`/api/shopping-list-items?shopping_list_id=${listId}&removed=all`)).body).toHaveLength(0)
 	const itemId = (await tool(token, "create_shopping_list_item", { list_id: listId, name: "Milk" })).body.result.structuredContent.id
 	for (const changes of [{ quantity: -1 }, { product_id: 999999 }, { ingredient_id: 999999 }, {}]) expect((await tool(token, "update_shopping_list_item", { item_id: itemId, changes })).body.result.isError).toBe(true)
 	expect((await tool(token, "get_shopping_list_item", { item_id: itemId })).body.result.structuredContent).toMatchObject({ name: "Milk", quantity: 1, product_id: null, ingredient_id: null })
@@ -382,7 +420,7 @@ test("inventory MCP tools manage containers and items", async () => {
 	const eggs = (await tool(token, "create_inventory_item", { name: "Eggs", quantity: 6 })).body.result.structuredContent
 	expect(eggs).toMatchObject({ unit: "pcs", container_id: null })
 	for (const args of [{ name: " " }, { name: "Milk", quantity: 0 }, { name: "Milk", container_id: 999999 }, { name: "Milk", product_id: 999999 }, { name: "Milk", receipt_item_id: 999999 }, { name: "Milk", expires_at: "soon" }]) expect((await tool(token, "create_inventory_item", args)).body.result.isError).toBe(true)
-	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM inventory_items").get())).toEqual({ count: 2 })
+	expect((await server.call("/api/inventory-items")).body).toHaveLength(2)
 	const firstPage = (await tool(token, "list_inventory_items", { limit: 1 })).body.result.structuredContent
 	expect(firstPage.items.map((item: any) => item.name)).toEqual(["Eggs"])
 	expect((await tool(token, "list_inventory_items", { before_id: firstPage.next_before_id })).body.result.structuredContent.items.map((item: any) => item.name)).toEqual(["Milk"])
@@ -433,15 +471,8 @@ test("inventory MCP links references, filters, removes images and handles edge c
 	for (const name of ["list_inventory_items", "get_inventory_item", "list_inventory_containers", "get_inventory_container"]) expect(annotations(name)).toMatchObject({ readOnlyHint: true, destructiveHint: false })
 	for (const name of ["create_inventory_item", "update_inventory_item", "consume_inventory_item", "create_inventory_container", "update_inventory_container"]) expect(annotations(name)).toMatchObject({ readOnlyHint: false, destructiveHint: false })
 	for (const name of ["delete_inventory_item", "delete_inventory_container"]) expect(annotations(name)).toMatchObject({ readOnlyHint: false, destructiveHint: true })
-	await tool(token, "create_receipt", receiptInput())
-	const refs = sql(db => {
-		const now = "2026-09-30T00:00:00Z"
-		const ingredientId = Number(db.query("INSERT INTO ingredients (name, created_at, updated_at) VALUES (?, ?, ?)").run("Flour", now, now).lastInsertRowid)
-		const otherIngredientId = Number(db.query("INSERT INTO ingredients (name, created_at, updated_at) VALUES (?, ?, ?)").run("Sugar", now, now).lastInsertRowid)
-		const productId = Number(db.query("INSERT INTO products (ingredient_id, name, category, is_perishable, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(ingredientId, "Wheat flour", "food", 0, now, now).lastInsertRowid)
-		const receiptItemId = (db.query("SELECT id FROM receipt_items").get() as { id: number }).id
-		return { ingredientId, otherIngredientId, productId, receiptItemId }
-	})
+	const receipt = (await tool(token, "create_receipt", receiptInput())).body.result.structuredContent
+	const refs = { ...await flourReferences("Sugar"), receiptItemId: receipt.receipt_items[0].id }
 	const flour = (await tool(token, "create_inventory_item", { name: "Flour", quantity: 1, unit: "kg", ingredient_id: refs.ingredientId, product_id: refs.productId, receipt_item_id: refs.receiptItemId, purchased_at: "2026-09-26T12:30:00+03:00", expires_at: "2027-01-01T00:00:00Z" })).body.result.structuredContent
 	expect(flour).toMatchObject({ ingredient_id: refs.ingredientId, product_id: refs.productId, receipt_item_id: refs.receiptItemId, purchased_at: "2026-09-26T12:30:00+03:00", expires_at: "2027-01-01T00:00:00Z", product: { id: refs.productId }, ingredient: { id: refs.ingredientId } })
 	const sugar = (await tool(token, "create_inventory_item", { name: "Sugar", ingredient_id: refs.otherIngredientId })).body.result.structuredContent
@@ -467,13 +498,19 @@ test("inventory MCP links references, filters, removes images and handles edge c
 	form.append("file", new File([png], "flour.png", { type: "image/png" }))
 	const upload = await fetch(`${server.baseUrl}/api/inventory-items/${flour.id}/pictures`, { method: "POST", headers: { Cookie: server.sessionCookie }, body: form })
 	expect(upload.status).toBe(201)
-	const stored = sql(db => db.query("SELECT path FROM files").get() as { path: string })
-	expect(existsSync(join(server.filesPath, stored.path))).toBe(true)
-	expect((await tool(token, "get_inventory_item", { item_id: flour.id })).body.result.structuredContent.inventory_item_images).toHaveLength(1)
+	const stored = nativeServer ? undefined : sql(db => db.query("SELECT path FROM files").get() as { path: string })
+	if (stored) expect(existsSync(join(server.filesPath, stored.path))).toBe(true)
+	const images = (await tool(token, "get_inventory_item", { item_id: flour.id })).body.result.structuredContent.inventory_item_images
+	expect(images).toHaveLength(1)
+	const picture = () => fetch(`${server.baseUrl}/api/inventory-items/${flour.id}/pictures/${images[0].id}`, { headers: { Cookie: server.sessionCookie } })
+	expect(Buffer.from(await (await picture()).arrayBuffer())).toEqual(png)
 	expect((await tool(token, "delete_inventory_item", { item_id: flour.id })).body.result.structuredContent.success).toBe(true)
-	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM files").get())).toEqual({ count: 0 })
-	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM inventory_item_images").get())).toEqual({ count: 0 })
-	expect(existsSync(join(server.filesPath, stored.path))).toBe(false)
+	expect((await picture()).status).toBe(404)
+	if (stored) {
+		expect(sql(db => db.query("SELECT COUNT(*) AS count FROM files").get())).toEqual({ count: 0 })
+		expect(sql(db => db.query("SELECT COUNT(*) AS count FROM inventory_item_images").get())).toEqual({ count: 0 })
+		expect(existsSync(join(server.filesPath, stored.path))).toBe(false)
+	}
 	expect((await tool(token, "list_receipts")).body.result.structuredContent.receipts).toHaveLength(1)
 	for (const { name, args } of [
 		{ name: "get_inventory_item", args: { item_id: 999999 } },
@@ -496,7 +533,7 @@ test("inventory MCP links references, filters, removes images and handles edge c
 	expect(firstPage).toMatchObject({ containers: [{ id: box.id, available_item_count: 0 }], next_before_id: null })
 }, 20000)
 
-test("receipt totals use currency rounding and preserve the printed total", () => {
+bunTest("receipt totals use currency rounding and preserve the printed total", () => {
 	expect(receiptTotals("EUR", 0.3, [{ quantity: 1, unit_price: 0.1, line_total: null }, { quantity: 1, unit_price: 0.2, line_total: null }]).difference).toBe(0)
 	expect(receiptTotals("EUR", 5, [{ quantity: 1, unit_price: 4, line_total: null }])).toMatchObject({ reported_total: 5, calculated_total: 4, difference: 1 })
 	expect(receiptTotals("JPY", 10, [{ quantity: 1, unit_price: 10.2, line_total: null }]).difference).toBe(0)
@@ -507,7 +544,9 @@ test("connection permissions can be changed on the fly without reconnecting", as
 	server = await TestServer.start()
 	const connection = await connect("receipts:read products:read")
 	expect((await tool(connection.access_token, "create_receipt", receiptInput())).response.status).toBe(403)
-	const grantId = (sql(db => db.query("SELECT grant_id FROM oauth_tokens WHERE hash = ?").get(hash(connection.access_token))) as { grant_id: string }).grant_id
+	const grants = await server.call<{ id: string }[]>("/api/auth/connections")
+	expect(grants.body).toHaveLength(1)
+	const grantId = grants.body[0]!.id
 	const expanded = await server.call<{ scope: string }>(`/api/auth/connections/${grantId}`, { method: "PATCH", body: { scope: "receipts:read receipts:write products:read products:write" } })
 	expect(expanded.response.status).toBe(200)
 	expect(expanded.body.scope).toBe("receipts:read receipts:write products:read products:write")
@@ -528,11 +567,11 @@ test("simultaneous retries commit a single receipt and product", async () => {
 	const results = await Promise.all([tool(connection.access_token, "create_receipt", input), tool(connection.access_token, "create_receipt", input)])
 	for (const result of results) expect(result.body.result.isError).not.toBe(true)
 	expect(results[0]!.body.result.structuredContent.id).toBe(results[1]!.body.result.structuredContent.id)
-	expect(sql(db => db.query("SELECT count(*) AS n FROM receipts").get())).toEqual({ n: 1 })
-	expect(sql(db => db.query("SELECT count(*) AS n FROM products").get())).toEqual({ n: 1 })
+	expect((await server.call("/api/receipts")).body).toHaveLength(1)
+	expect((await server.call("/api/products")).body).toHaveLength(1)
 }, 20000)
 
-test("deleting an account revokes its tokens and leaves abandoned image uploads available for cleanup", async () => {
+bunTest("deleting an account revokes its tokens and leaves abandoned image uploads available for cleanup", async () => {
 	server = await TestServer.start()
 	const user = await server.call<{ id: number }>("/api/users", { method: "POST", body: { name: "Uploader", username: "uploader", password: "uploader-password" } })
 	const login = await server.call("/api/auth/login", { method: "POST", body: { username: "uploader", password: "uploader-password" } })
@@ -549,7 +588,7 @@ test("deleting an account revokes its tokens and leaves abandoned image uploads 
 	expect(existsSync(join(server.filesPath, path.path))).toBe(false)
 }, 20000)
 
-test("create_product MCP tool discovers metadata, creates products, validates input and handles duplicate barcodes", async () => {
+bunTest("create_product MCP tool discovers metadata, creates products, validates input and handles duplicate barcodes", async () => {
 	server = await TestServer.start()
 	const { access_token: token } = await connect("products:read products:write inventory:write shopping_lists:read shopping_lists:write")
 	const sdk = new Client({ name: "test", version: "1" })
@@ -614,7 +653,7 @@ test("create_product MCP tool discovers metadata, creates products, validates in
 	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM products").get())).toEqual({ count: 2 })
 }, 30000)
 
-test("products:write enforces OAuth scope, returns step-up challenge and updates live on grant edit", async () => {
+bunTest("products:write enforces OAuth scope, returns step-up challenge and updates live on grant edit", async () => {
 	server = await TestServer.start()
 	const readOnly = await connect("products:read")
 	const receiptWriter = await connect("receipts:read receipts:write products:read")
@@ -681,7 +720,7 @@ test("products:write enforces OAuth scope, returns step-up challenge and updates
 	expect((await postForm("/oauth/token", { grant_type: "refresh_token", refresh_token: nextTokens.refresh_token, client_id: receiptWriter.client_id, resource: `${server.baseUrl}/mcp`, scope: "products:write" })).status).toBe(400)
 }, 30000)
 
-test("todo MCP tools discover metadata, manage lists and todos, filter due dates and match REST state", async () => {
+bunTest("todo MCP tools discover metadata, manage lists and todos, filter due dates and match REST state", async () => {
 	server = await TestServer.start()
 	const { access_token: token } = await connect("todos:read todos:write")
 	const sdk = new Client({ name: "test", version: "1" })
@@ -835,7 +874,7 @@ test("todo list MCP visibility persists per member, supports filtering and requi
 	expect((await tool(token, "get_todo_list", { list_id: listId })).body.result.structuredContent.members.every((member: any) => !("hidden" in member))).toBe(true)
 }, 30000)
 
-test("todo MCP enforces privacy, viewer vs editor roles, sharing, OAuth scopes and live grant edits", async () => {
+bunTest("todo MCP enforces privacy, viewer vs editor roles, sharing, OAuth scopes and live grant edits", async () => {
 	server = await TestServer.start()
 	const owner = await connect("todos:read todos:write")
 	const ownerId = (await tool(owner.access_token, "get_account")).body.result.structuredContent.user.id
@@ -935,7 +974,7 @@ test("todo MCP enforces privacy, viewer vs editor roles, sharing, OAuth scopes a
 	expect((await tool(unrelated.access_token, "create_todo_list", { name: "Expanded" })).body.result.structuredContent.name).toBe("Expanded")
 }, 30000)
 
-test("todo MCP rejects invalid inputs, duplicate sharing and missing resources without mutating data", async () => {
+bunTest("todo MCP rejects invalid inputs, duplicate sharing and missing resources without mutating data", async () => {
 	server = await TestServer.start()
 	const { access_token: token } = await connect("todos:read todos:write")
 	const ownerId = (await tool(token, "get_account")).body.result.structuredContent.user.id
@@ -983,7 +1022,7 @@ test("todo MCP rejects invalid inputs, duplicate sharing and missing resources w
 	expect(sql(db => db.query("SELECT COUNT(*) AS count FROM todo_list_members WHERE todo_list_id = ?").get(listId))).toEqual({ count: 2 })
 }, 30000)
 
-test("todo MCP write-only grants hide unread data and concurrent membership changes stay safe", async () => {
+bunTest("todo MCP write-only grants hide unread data and concurrent membership changes stay safe", async () => {
 	server = await TestServer.start()
 	const owner = await connect("todos:read todos:write")
 	const ownerId = (await tool(owner.access_token, "get_account")).body.result.structuredContent.user.id
