@@ -43,7 +43,7 @@ fn init_credentials() {
 	return 1;
 }
 
-// Same v1 AES-256-GCM envelope as Pupler's Bun service. OpenSSL checks the
+// Same v1 AES-256-GCM envelope as Pupler's legacy service. OpenSSL checks the
 // authentication tag before any decrypted JSON can be used as credentials.
 fn seal_bytes(input, n, iv, tag, encrypt) {
 	if !encryption_key { return fail(500, "Set PUPLER_ENCRYPTION_KEY to a base64-encoded 32-byte key."); }

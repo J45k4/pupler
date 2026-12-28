@@ -1,165 +1,161 @@
-# Deployment
+# Deploy Pupler
 
-## Docker image
+Pupler serves Monolith pages, the API and MCP from one Linux x86-64 process.
+The live store is `$DATA_PATH/pupler.flexdb`, including uploads and offline
+receipts. Run one writer per file. Keep the data directory private and keep
+backups on a separate disk or backup service.
 
-The container listens on port `5995` and stores its SQLite database at
-`/data/pupler.db` inside the container, with uploaded files stored under
-`/data/files`. The image uses `DATA_PATH=/data` and runs the embedded migration
-upgrade followed by `prisma migrate deploy` from `run.sh` before starting the server.
-For a checkout, run `bun run prisma:migrate:deploy`; the embedded step also upgrades
-databases that previously applied the shorter shopping-item removal migration.
+## Migrate an existing installation
 
-Build locally:
+1. Sync pending browser changes on every device. Verify that an administrator
+   can sign in with a password or a passkey for the target domain. Keep the
+   existing `PUPLER_ENCRYPTION_KEY` for encrypted integrations.
+2. Stop the old service, workers and all other writers. Preserve the old
+   release, settings, database and matching `files/` directory. Include SQLite
+   WAL data in your snapshot. Copying an open `pupler.db` by itself can lose writes.
+3. Rehearse on a copy. Use the same steps on a final snapshot after all changes
+   are frozen. The commands below assume the SQLite command line tool is available,
+   the source paths are correct and both backup and destination are new.
 
-```bash
-docker build -t pupler:local .
+```sh
+umask 077
+old=/srv/pupler
+snapshot=/srv/backup/pupler-before-flexdb
+data=/srv/pupler-native
+mkdir -m 700 "$snapshot" "$data"
+sqlite3 -readonly "$old/pupler.db" ".backup '$snapshot/pupler.db'"
+if [ -d "$old/files" ]; then cp -a "$old/files" "$snapshot/"; fi
+./run.sh import "$snapshot/pupler.db" "$data/pupler.flexdb" "$snapshot/files"
+DATA_PATH="$data" PUPLER_DISABLE_JOB_WORKER=true ./run.sh
 ```
 
-Run locally:
+For an already backed-up directory containing `pupler.db` and its `files/`,
+`DATA_PATH=/path/to/data ./run.sh migrate` writes `pupler.flexdb` alongside
+them. The importer opens SQLite read-only and refuses to replace a destination.
+It checks the schema, foreign keys, ID sequences and attachment sizes, then
+reopens the new store before publishing it. Use the final supported SQLite
+schema. A schema mismatch, bad file or missing attachment stops the import.
 
-```bash
-docker run --rm -p 5995:5995 -v pupler-data:/data pupler:local
+4. Compare record counts, timers, receipt totals and attachments. Check the
+   original public origin and the administrator account before opening access.
+   Stop the trial and point the service at the verified destination directory.
+5. Sign in again, create replacement personal API keys, reconnect OAuth clients
+   and reissue pending invitations. Password hashes, passkeys, clients and grants
+   transfer. Old sessions, keys, authorization codes and tokens, invitations and
+   unfinished upload URLs are excluded. Passkeys remain bound to their original
+   relying-party domain. Restore the original integration key before enabling jobs.
+
+Rollback to the previous version requires its original SQLite database, files
+and configuration. FlexDB writes do not flow back to SQLite. If users have
+already made changes after the switch, preserve the current FlexDB and reconcile
+those changes before restarting an older installation.
+
+## Native release
+
+The [development guide](development.md) lists runtime libraries and compiler
+setup. To build a local package from a Git checkout, run
+
+```sh
+./flex/setup.sh
+./scripts/build-release.sh
+(cd dist/assets && sha256sum --check pupler-linux-x64.tar.gz.sha256)
+DATA_PATH=/srv/pupler-native ./dist/release/run.sh
 ```
 
-## Release binaries and user service
+The same archive works with the [systemd user installer](../service/README.md).
+It contains `pupler-server`, `pupler-cli`, `pupler-import`, `VERSION`, `run.sh`
+and the user-service scripts. To use a downloaded release, verify its checksum
+and extract it into a new directory. Keep data outside release directories.
 
-Push a `v*` tag to build and publish standalone binaries with GitHub Actions.
-The [release service installer and updater](../service/README.md) download
-verified release archives; the server needs no Git checkout or Bun installation.
-Web assets, migrations, CLI and admin creation are included, while database and
-uploads stay in the configured data directory.
+## Docker
 
-## Linux install
+Build locally or use an image published from the native workflow. A Docker
+named volume uses the image's UID and GID 10001. The image listens on all
+container interfaces. Publish the host port on loopback. Keep the external and
+internal ports equal, or set `PUBLIC_ORIGIN` to the browser's exact origin.
 
-The repo includes a Linux bootstrap installer at
-[`deploy/install.sh`](../deploy/install.sh) and an updater at
-[`deploy/update.sh`](../deploy/update.sh). Both install modes expect `systemd`
-and root access.
-
-### Docker mode (default)
-
-Docker mode expects Docker with the Compose v2 plugin.
-
-Recommended command:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/J45k4/pupler/main/deploy/install.sh | sudo bash
+```sh
+docker build --build-arg version="$(git rev-parse --short HEAD)" -t pupler:local .
+docker volume create pupler-data
+docker run -d --name pupler -p 127.0.0.1:5995:5995 -v pupler-data:/data pupler:local
+curl --fail http://127.0.0.1:5995/health
 ```
 
-By default the Docker installer:
+Use a fresh volume only for a new instance. For existing data, mount the
+verified directory at `/data`. With a bind mount, ensure the container user
+can read and write the directory and database. Rootless Docker remaps numeric
+UIDs. A directory owned by the daemon's host user usually appears as UID 0
+inside a rootless container. Prefer a named volume or prepare a **new** private
+directory with the mapped owner. Keep the original backup untouched.
 
-- writes the deployment bundle to `/opt/pupler`
-- installs `/opt/pupler/update.sh` for future updates
-- installs a `pupler` systemd service
-- uses the image `jaska/pupler:latest`
-- binds the service to `0.0.0.0:5995`
-- stores persistent data in a host bind mount at `/opt/pupler/data`
+For a new Compose deployment with a rootful daemon, create `deploy/data` as a
+private directory writable by the selected user and put the following settings
+in `deploy/.env`. Choose the actual numeric UID and GID that own the directory.
 
-You can override those defaults:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/J45k4/pupler/main/deploy/install.sh | \
-  sudo PUPLER_IMAGE=jaska/pupler:latest \
-  PUPLER_PORT=5995 \
-  PUPLER_DATA_DIR=/opt/pupler/data \
-  bash
+```ini
+PUPLER_IMAGE=pupler:local
+PUPLER_UID=1000
+PUPLER_GID=1000
+PUPLER_PORT=5995
+PUPLER_BIND_ADDRESS=127.0.0.1
 ```
 
-### Bun live mode
-
-Bun live mode runs Pupler directly from the current checkout via systemd, so a
-`git pull` in that repo affects what the service runs after restart/update.
-
-Requirements:
-
-- a local Pupler git checkout
-- Bun installed for the run user
-- `git`
-- `systemd`
-- root access
-
-Recommended command from inside the cloned repo:
-
-```bash
-sudo PUPLER_MODE=bun-live ../deploy/install.sh
+```sh
+docker compose -f deploy/compose.yaml up -d --wait
+./deploy/backup.sh
+PUPLER_PULL=0 ./deploy/update.sh
 ```
 
-The installer will:
+Use `PUPLER_DATA_DIR` for an absolute custom bind mount. Compose refuses to
+create a missing data directory. With a published native image, use the
+`jaska/pupler:flexscript` tag or pin an immutable digest and omit
+`PUPLER_PULL=0`. The updater verifies the native image layout and requires a
+successful cold backup. The system-wide Docker installer, `sudo ./deploy/install.sh`,
+creates a new stack in `/opt/pupler` and a system unit. Keep optional environment
+settings in the installed `.env` and restrict that file to its owner. Run
+`backup.sh` and `update.sh` from that installation.
 
-- detect the repo root and write it into the service `WorkingDirectory`
-- run `bun install` in that checkout
-- install `/opt/pupler/update.sh`
-- install a systemd service that runs `bun src/main.ts`
+## Networking and credentials
 
-Useful overrides:
+The native server defaults to `BIND_ADDRESS=127.0.0.1`, `PORT=5995` and
+`DATA_PATH=.`. Use an existing directory and remove obsolete `DB_PATH` settings.
+Executables read exported variables directly. Complete first-admin setup
+privately. Anyone who can reach an unclaimed instance can set up its first account.
 
-```bash
-sudo PUPLER_MODE=bun-live \
-  PUPLER_RUN_USER=$USER \
-  PUPLER_DATA_DIR=/var/lib/pupler \
-  PUPLER_PORT=5995 \
-  ../deploy/install.sh
+For public access, terminate TLS at a reverse proxy. Set `PUBLIC_ORIGIN` to the
+external HTTPS origin, preserve the public Host header and forward all paths,
+including OAuth discovery, MCP, uploads and events. Buffer requests with a
+known content length and disable buffering for event streams. Set
+`TRUSTED_PROXY_IPS` only to connecting proxies that control forwarded addresses.
+Use `PUPLER_FLEX_JOBS=1` to enable scheduled work after configuring the
+integration key. See [server configuration](flexscript.md#configuration-and-cli).
+
+## Back up and restore
+
+Stop the writer before copying FlexDB. The native backup checks the source
+lock, verifies the copy and refuses to overwrite a file. Use a new destination
+for each backup and restore.
+
+```sh
+./run.sh backup /srv/pupler-native/pupler.flexdb /srv/backup/pupler-01.flexdb
+mkdir -m 700 /srv/pupler-restore
+./run.sh backup /srv/backup/pupler-01.flexdb /srv/pupler-restore/pupler.flexdb
+PUPLER_DISABLE_JOB_WORKER=true DATA_PATH=/srv/pupler-restore PORT=5997 ./run.sh
 ```
 
-If Bun is not on the default login shell path, set it explicitly:
+For the named Docker volume, stop the container first. Mount a second private
+destination volume for the backup.
 
-```bash
-sudo PUPLER_MODE=bun-live \
-  PUPLER_BUN_BIN=/home/you/.bun/bin/bun \
-  ../deploy/install.sh
+```sh
+docker stop pupler
+docker volume create pupler-backup
+docker run --rm -v pupler-data:/source:ro -v pupler-backup:/data pupler:local backup /source/pupler.flexdb /data/pupler-01.flexdb
+docker start pupler
 ```
 
-### Updating an existing install
-
-For either mode:
-
-```bash
-sudo /opt/pupler/update.sh
-```
-
-The updater uses the installed `.env` file to decide whether to pull a Docker
-image or update the live checkout and restart the service.
-
-Static deployment assets are also included in:
-
-- [`deploy/compose.yaml`](../deploy/compose.yaml)
-- [`deploy/backup.sh`](../deploy/backup.sh)
-- [`deploy/pupler.service`](../deploy/pupler.service)
-- [`deploy/pupler-bun.service`](../deploy/pupler-bun.service)
-
-### Backups
-
-The installer writes a backup script to `/opt/pupler/backup.sh`.
-
-```bash
-sudo /opt/pupler/backup.sh
-```
-
-The script creates a timestamped `pupler-backup-*.tar.gz` archive containing a
-consistent SQLite backup plus uploaded files. It reads `/opt/pupler/.env` by
-default, stores archives in `/opt/pupler/backups`, and keeps the latest 14
-archives. Configure it with:
-
-- `PUPLER_BACKUP_DIR=/path/to/backups`
-- `PUPLER_BACKUP_KEEP=30`
-- `PUPLER_BACKUP_STOP_SERVICE=1` to stop the systemd service while files are copied
-
-For a local checkout, run:
-
-```bash
-bun run backup
-```
-
-## Data paths
-
-Pupler resolves its SQLite location in this order:
-
-- explicit server `dbPath` override
-- `DB_PATH`
-- `DATA_PATH/pupler.db`
-- fallback `./pupler.db`
-
-Uploaded files are stored in:
-
-- `DATA_PATH/files` when `DATA_PATH` is set
-- otherwise a sibling `files/` directory next to the resolved SQLite file
+The Compose and systemd backup helpers resume a previously running service.
+Their private archives contain `data/pupler.flexdb` and deployment settings.
+Protect them as credentials. The default retention is 14 native archives.
+Set `PUPLER_BACKUP_KEEP=0` to disable pruning or set `PUPLER_BACKUP_DIR` to
+an absolute destination. Keep the encryption key separately, including when
+a backup already contains a copy of the environment file.

@@ -1,8 +1,7 @@
 # MCP integration
 
-This page describes the Bun server on this branch. See [native MCP tools and
-permissions](flexscript.md#native-mcp-tools-and-permissions) for the Flexscript
-server, including todos, time, projects and clients.
+For a summary of Pupler's 98 MCP tools and their access rules, see
+[native MCP tools and permissions](flexscript.md#native-mcp-tools-and-permissions).
 
 Pupler exposes a Streamable HTTP MCP server at `/mcp`. It supports OAuth browser
 login and receipt management: product/group lookup, standalone product creation
@@ -14,8 +13,8 @@ tools manage private and shared todo lists, todos, statuses, personal visibility
 and sharing. [Time tracking](#time-tracking-projects-and-clients) covers timers,
 time entries, shortcuts, reports, projects and clients.
 
-Apply migrations (`bun run prisma:migrate:deploy`) and restart the source server.
-Release binaries embed the migration, and the release installer applies it.
+After [migrating from SQLite](deployment.md#migrate-an-existing-installation),
+sign in and reconnect each OAuth client to issue fresh tokens.
 Set `PUBLIC_ORIGIN=https://your-pupler-host` to the externally reachable origin.
 The reverse proxy must forward `/mcp`, `/oauth/*`, `/.well-known/*`, and the
 normal login, settings, and `/mcp/connections` routes to Pupler. Permit

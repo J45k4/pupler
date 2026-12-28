@@ -21,7 +21,7 @@ fn init_assets() {
 	client_js = pupler_resource("flex/web/client.js", "text/javascript; charset=utf-8");
 	map_js = pupler_resource("flex/web/map.js", "text/javascript; charset=utf-8");
 	calendar_js = pupler_resource("flex/web/calendar.js", "text/javascript; charset=utf-8");
-	icon_file = pupler_resource("src/web/favicon.png", "image/png");
+	icon_file = pupler_resource("flex/web/favicon.png", "image/png");
 	m_assert(stylesheet && client_js && icon_file && map_js && calendar_js, "Missing Pupler web assets");
 	let js = "text/javascript; charset=utf-8";
 	device_js = pupler_resource("flex/web/device.js", js);

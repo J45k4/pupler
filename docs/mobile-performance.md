@@ -1,4 +1,8 @@
-# Mobile fetch behavior and validation
+# Historical mobile fetch behavior and validation
+
+These measurements describe the previous browser application. They do not
+measure the Monolith pages or native release. Repeat the checks against the
+candidate being deployed.
 
 Measured on 2026-10-21 against the original v0.0.18 source and the updated local
 production build. These changes have not been deployed to pupler.dy.fi.
@@ -68,5 +72,4 @@ passed after the final changes. TypeScript
 reports the same 56 existing errors as the original source, with no new errors.
 
 See [offline usage](offline.md) for device storage, synchronization and recovery.
-The later [deployment readiness pass](deployment-readiness.md) covers all main
-pages, editing workflows, upgrade behavior and additional recovery fixes.
+Follow the [current release checklist](deployment-readiness.md) for deployment testing.

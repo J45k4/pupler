@@ -1,10 +1,11 @@
-import "cli/http.flex";
+import "cli/tracker.flex";
 
 fn cli_usage() {
-	m_print(1, "pupler-cli-flex [--base-url URL] RESOURCE COMMAND [ID] [--field VALUE] [--json]\n");
+	m_print(1, "pupler-cli [--base-url URL] RESOURCE COMMAND [ID] [--field VALUE] [--json]\n");
 	m_print(1, "Commands    list, get, create, update, replace, delete\n");
+	m_print(1, "Puplerbar   pupler-cli tracker (JSON lines on stdin and stdout)\n");
 	m_print(1, "Credentials PUPLER_API_KEY or PUPLER_USERNAME and PUPLER_PASSWORD\n");
-	m_print(1, "Default     http://127.0.0.1:5996/\n\n");
+	m_print(1, "Default     http://127.0.0.1:5995/\n\n");
 	let name = j_string(routes, cli_word(0));
 	if m_len(name) {
 		let col = first(split(resource_info(name, "writable"), 32));
@@ -18,7 +19,7 @@ fn cli_usage() {
 			col = next(col);
 		}
 		if m_eq(name, "inventory_items") {
-			m_print(1, "\npupler-cli-flex inventory-items update 7 --product-id 42\npupler-cli-flex inventory-items update 7 --receipt-item-id null\npupler-cli-flex inventory-items update 7 --expires-at 2026-05-01T00:00:00.000Z\n");
+			m_print(1, "\npupler-cli inventory-items update 7 --product-id 42\npupler-cli inventory-items update 7 --receipt-item-id null\npupler-cli inventory-items update 7 --expires-at 2026-05-01T00:00:00.000Z\n");
 		}
 	} else {
 		m_print(1, "Resources\n");
@@ -173,6 +174,7 @@ fn cli_print(result) {
 fn main(argc, argv) {
 	h_environment(argc, argv);
 	libc = ffi_open("libc.so.6");
+	if argc == 2 && m_eq(load64(argv + 8), "tracker") { return tracker_main(); }
 	init_manifest();
 	init_resources();
 	let result = 0;

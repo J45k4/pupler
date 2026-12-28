@@ -81,6 +81,7 @@ fn client_data(credential, expected, kind) {
 	if load64(error) == 1 { return field_error("credential"); }
 	if load64(error) == 2 { return field_error("clientDataJSON"); }
 	if load64(error) == 4 { return denied(); }
+	if m_eq(kind, "webauthn.get") { return fail(401, "Passkey verification failed."); }
 	return fail(400, "Unexpected passkey challenge or origin.");
 }
 

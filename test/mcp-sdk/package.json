@@ -1,0 +1,9 @@
+{
+	"name": "pupler-mcp-compatibility",
+	"private": true,
+	"type": "module",
+	"engines": { "node": ">=24" },
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "1.30.0"
+	}
+}

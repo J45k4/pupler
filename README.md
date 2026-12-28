@@ -1,18 +1,32 @@
 # Pupler
 
-Pupler is a service for managing stuff, built with Bun and SQLite.
+Pupler manages time, projects, shopping, todos, inventory, recipes and receipts.
+One native Flexscript process serves the HTTP API, MCP and Monolith pages.
+FlexDB keeps records and uploaded files together.
 
-The [Flexscript port](docs/flexscript.md) runs alongside it on
-`http://localhost:5996` with Monolith and a separate FlexDB file.
+## Start on Linux x86-64
 
-## Documentation
+From this checkout, run the following command and open [localhost:5995](http://localhost:5995).
 
-- [Development](docs/development.md) — install dependencies, migrate, and run locally.
-- [MCP integration](docs/mcp.md) — OAuth, tools, permissions, and receipt images.
-- [Testing](docs/testing.md) — test commands and the Punisher security suite.
-- [Offline timer and shopping lists](docs/offline.md) — phone storage, sync and conflicts.
-- [Mobile performance](docs/mobile-performance.md) — fetch changes and throttled Chrome measurements.
-- [Deployment readiness](docs/deployment-readiness.md) — comprehensive browser coverage and remaining validation limits.
-- [Personal API keys and Puplerbar](docs/api-keys.md) — API keys and the Omarchy plugin.
-- [Deployment](docs/deployment.md) — Docker, releases, Linux installation, backups, and data paths.
-- [CLI](docs/cli.md) — receipt repair and inventory linking.
+```sh
+./run.sh
+```
+
+The launcher builds with the Git-ignored `./flexscript` checkout. A fresh instance
+creates `pupler.flexdb` in the working directory. Set `DATA_PATH` to choose another
+existing directory. Complete first-admin setup on loopback before exposing the server.
+
+**Existing SQLite installation** — Stop writers, sync pending device changes and
+[back up and migrate the database](docs/deployment.md#migrate-an-existing-installation)
+before starting the native service. The importer keeps the original database and files.
+Sign in again, replace API keys and reconnect OAuth clients after migration.
+
+## Guides
+
+- [Development](docs/development.md) and [Flexscript architecture](docs/flexscript.md)
+- [Deployment, migration, backups and recovery](docs/deployment.md)
+- [Linux user service](service/README.md)
+- [CLI](docs/cli.md), [API keys and Puplerbar](docs/api-keys.md)
+- [MCP tools and permissions](docs/mcp.md)
+- [Offline changes and conflicts](docs/offline.md)
+- [Tests and proofs](docs/testing.md) and [release checks](docs/deployment-readiness.md)

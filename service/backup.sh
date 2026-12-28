@@ -5,10 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/release.sh"
 release_init
 [[ -L $INSTALL_DIR/current && -f $INSTALL_DIR/.env ]] || fail "This is not a release installation."
-[[ -f $DATA_DIR/pupler.db ]] || fail "Database not found: $DATA_DIR/pupler.db"
+[[ -s $DATA_DIR/pupler.flexdb ]] || fail "Database not found: $DATA_DIR/pupler.flexdb"
 mkdir -p "$BACKUP_DIR"
-STAGING=$(mktemp -d "${TMPDIR:-/tmp}/pupler-full-backup-XXXXXX")
-ARCHIVE="$BACKUP_DIR/pupler-full-$(date -u +%Y%m%dT%H%M%SZ)-${STAGING##*-}.tar.gz"
+STAGING=$(mktemp -d "${TMPDIR:-/tmp}/pupler-flexdb-backup-XXXXXX")
+ARCHIVE="$BACKUP_DIR/pupler-flexdb-$(date -u +%Y%m%dT%H%M%SZ)-${STAGING##*-}.tar.gz"
 RESTART_SERVICE=0
 cleanup() {
 	local status=$?
@@ -35,7 +35,7 @@ case "$STATE" in
 	inactive|failed) ;;
 	*) fail "Service is changing state ($STATE); retry once it settles." ;;
 esac
-snapshot_full_backup "$STAGING" "$INSTALL_DIR/current/pupler-migrate" "$INSTALL_DIR/current/VERSION" "manual"
+snapshot_full_backup "$STAGING" "$INSTALL_DIR/current/pupler-server" "$INSTALL_DIR/current/VERSION" "manual"
 # Resume as soon as the consistent snapshot has been captured, before compression.
 if [[ $RESTART_SERVICE == 1 ]]; then
 	systemctl --user start "$SERVICE_NAME"

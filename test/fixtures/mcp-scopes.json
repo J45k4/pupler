@@ -1,0 +1,131 @@
+{
+	"receipts:read": [
+		"list_receipts",
+		"get_receipt",
+		"get_receipt_image"
+	],
+	"receipts:write": [
+		"create_receipt",
+		"update_receipt",
+		"add_receipt_lines",
+		"update_receipt_line",
+		"delete_receipt_line",
+		"delete_receipt",
+		"prepare_receipt_image_upload",
+		"get_uploaded_receipt_image",
+		"replace_receipt_image",
+		"remove_receipt_image"
+	],
+	"products:read": [
+		"search_products",
+		"list_receipt_groups"
+	],
+	"products:write": [
+		"create_product"
+	],
+	"inventory:read": [
+		"list_inventory_items",
+		"get_inventory_item",
+		"list_inventory_containers",
+		"get_inventory_container"
+	],
+	"inventory:write": [
+		"create_inventory_item",
+		"update_inventory_item",
+		"consume_inventory_item",
+		"delete_inventory_item",
+		"create_inventory_container",
+		"update_inventory_container",
+		"delete_inventory_container"
+	],
+	"shopping_lists:read": [
+		"list_shopping_lists",
+		"get_shopping_list",
+		"list_shopping_list_items",
+		"get_shopping_list_item",
+		"list_shopping_list_members"
+	],
+	"shopping_lists:write": [
+		"create_shopping_list",
+		"set_shopping_list_visibility",
+		"rename_shopping_list",
+		"delete_shopping_list",
+		"create_shopping_list_item",
+		"update_shopping_list_item",
+		"remove_shopping_list_item",
+		"restore_shopping_list_item",
+		"share_shopping_list",
+		"set_shopping_list_member_role",
+		"remove_shopping_list_member"
+	],
+	"todos:read": [
+		"list_todo_lists",
+		"get_todo_list",
+		"list_todos",
+		"get_todo",
+		"list_todo_list_members"
+	],
+	"todos:write": [
+		"create_todo_list",
+		"rename_todo_list",
+		"set_todo_list_visibility",
+		"delete_todo_list",
+		"create_todo",
+		"update_todo",
+		"delete_todo",
+		"share_todo_list",
+		"set_todo_list_member_role",
+		"remove_todo_list_member"
+	],
+	"time:read": [
+		"get_running_timer",
+		"list_time_entries",
+		"get_time_entry",
+		"list_time_quick_actions",
+		"suggest_time_descriptions",
+		"get_time_report",
+		"get_daily_time_report",
+		"compare_time_periods",
+		"find_time_gaps",
+		"find_time_overlaps"
+	],
+	"time:write": [
+		"start_timer",
+		"stop_timer",
+		"switch_timer",
+		"restart_timer",
+		"split_time_entry",
+		"merge_time_entries",
+		"bulk_update_time_entries",
+		"create_time_entry",
+		"update_time_entry",
+		"delete_time_entry",
+		"star_time_quick_action",
+		"unstar_time_quick_action"
+	],
+	"projects:read": [
+		"list_projects",
+		"get_project",
+		"preview_project_merge"
+	],
+	"projects:write": [
+		"create_project",
+		"update_project",
+		"archive_project",
+		"restore_project",
+		"delete_project",
+		"merge_projects"
+	],
+	"clients:read": [
+		"list_clients",
+		"get_client"
+	],
+	"clients:write": [
+		"create_client",
+		"update_client",
+		"archive_client",
+		"restore_client",
+		"delete_client",
+		"merge_clients"
+	]
+}

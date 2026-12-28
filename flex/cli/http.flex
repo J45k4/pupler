@@ -3,6 +3,7 @@ import "http/client.flex";
 
 global cli_auth = 0;
 global cli_session = 0;
+global cli_timeout = 30000;
 
 fn cli_request(method, path, type, body, size) {
 	if problem { return 0; }
@@ -12,6 +13,7 @@ fn cli_request(method, path, type, body, size) {
 	if cli_auth { headers = m_cat(headers, m_cat("\r\n", cli_auth)); }
 	let options = http_client_options();
 	if !options { return fail(500, "HTTP client unavailable."); }
+	store64(options, cli_timeout);
 	store64(options + 8, 67108863);
 	store64(options + 16, 0);
 	let r = http_client_start(method, url, headers, body, size, options);
@@ -52,16 +54,21 @@ fn cli_call(method, path, body) {
 	return cli_response(cli_request(method, path, "application/json", value, m_len(value)));
 }
 
-fn cli_connect() {
-	if !cli_base { cli_base = h_getenv("PUPLER_BASE_URL"); }
-	if !m_len(cli_base) { cli_base = cli_saved_url(); }
-	if !m_len(cli_base) { cli_base = "http://127.0.0.1:5996"; }
-	cli_base = cli_url(cli_base);
+fn cli_origin(base) {
+	cli_base = cli_url(base);
 	if problem { return 0; }
 	if !starts(cli_base, "https://") && !starts(cli_base, "http://127.0.0.1:") && !starts(cli_base, "http://localhost:") &&
 		!m_eq(cli_base, "http://localhost/") && !m_eq(cli_base, "http://127.0.0.1/") && !starts(cli_base, "http://[::1]:") && !m_eq(cli_base, "http://[::1]/") {
 		return fail(400, "Use HTTPS outside localhost.");
 	}
+	return 1;
+}
+
+fn cli_connect() {
+	if !cli_base { cli_base = h_getenv("PUPLER_BASE_URL"); }
+	if !m_len(cli_base) { cli_base = cli_saved_url(); }
+	if !m_len(cli_base) { cli_base = "http://127.0.0.1:5995"; }
+	if !cli_origin(cli_base) { return 0; }
 	let key = h_getenv("PUPLER_API_KEY");
 	if !cli_user && !cli_password && m_len(key) {
 		let i = 0;
@@ -83,7 +90,7 @@ fn cli_connect() {
 	if !r { return 0; }
 	let cookie = j_value(first(split(http_client_header(r, "Set-Cookie"), 59)));
 	http_client_free(r);
-	if !starts(cookie, "pupler_flex_session=") && !starts(cookie, "pupler_session=") { return fail(401, "Missing session cookie."); }
+	if !starts(cookie, "pupler_flex_session=") { return fail(401, "Missing session cookie."); }
 	cli_auth = m_cat("Cookie: ", cookie);
 	cli_session = 1;
 	return 1;

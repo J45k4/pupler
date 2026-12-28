@@ -8,6 +8,6 @@ owning account is deleted. Creating, listing and revoking keys requires a
 browser session through `/api/auth/api-keys` (GET/POST) and
 `/api/auth/api-keys/:id` (DELETE).
 
-Apply database migrations and restart Pupler before using API keys.
+After moving to FlexDB, create replacement keys for each client.
 The [Puplerbar Omarchy plugin](../omarchy/README.md) shows the current timer
 and provides a menu action to stop it using a personal API key.

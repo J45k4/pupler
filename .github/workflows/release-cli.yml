@@ -19,57 +19,39 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            runner: ubuntu-22.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-          - platform: macos-arm64
-            runner: macos-latest
-          - platform: windows-x64
-            runner: windows-latest
+    name: Build native Linux x86-64 release
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
     env:
+      DEBIAN_FRONTEND: noninteractive
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.11
       - name: Validate tag
         shell: bash
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9][a-zA-Z0-9._-]*$ ]]'
-      - run: bun install --frozen-lockfile
-      - name: Test
-        if: runner.os == 'Linux'
-        run: bun test
-      - run: bun run build:release
-        env:
-          PUPLER_VERSION: ${{ env.RELEASE_TAG }}
-      - name: Smoke test standalone binaries
-        if: runner.os == 'Linux'
-        run: bun scripts/smoke-release.ts
-      - name: Package release
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
+      - name: Install native libraries and test dependencies
         run: |
-          cp -r service dist/release/service
-          rm -f dist/release/service/pupler-bun.service
-          mkdir -p dist/assets
-          tar -czf "dist/assets/pupler-$PLATFORM.tar.gz" -C dist/release .
-          cd dist/assets
-          sha256sum "pupler-$PLATFORM.tar.gz" > "pupler-$PLATFORM.tar.gz.sha256"
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates chromium curl git libfido2-1 libsodium23 libsqlite3-0 libssl3t64 tzdata
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - name: Bootstrap the pinned compiler
+        run: ./flex/setup.sh --download-seed
+      - name: Verify the native application
+        run: ./flex/build.sh test
+      - name: Package native executables and service scripts
+        run: PUPLER_VERSION="$RELEASE_TAG" ./scripts/build-release.sh
+      - name: Test the actual release archive
+        run: |
+          (cd dist/assets && sha256sum --check pupler-linux-x64.tar.gz.sha256)
+          mkdir -p "$RUNNER_TEMP/pupler-release"
+          tar -xzf dist/assets/pupler-linux-x64.tar.gz -C "$RUNNER_TEMP/pupler-release"
+          ./flex/build.sh smoke --release "$RUNNER_TEMP/pupler-release" "$RELEASE_TAG"
       - uses: actions/upload-artifact@v4
         with:
-          name: pupler-${{ matrix.platform }}
-          path: dist/assets/*
+          name: pupler-linux-x64
+          path: dist/assets/pupler-linux-x64.tar.gz*
           if-no-files-found: error
 
   release:

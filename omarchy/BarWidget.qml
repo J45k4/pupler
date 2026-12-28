@@ -120,7 +120,7 @@ BarWidget {
 
     Process {
         id: helper
-        command: [String(root.setting("bunPath", "bun")), decodeURIComponent(Qt.resolvedUrl("tracker.ts").toString().replace(/^file:\/\//, ""))]
+        command: [String(root.setting("cliPath", "pupler-cli")), "tracker"]
         stdinEnabled: true
         running: true
         onStarted: root.refresh()
@@ -158,7 +158,7 @@ BarWidget {
         onExited: {
             root.busy = false
             root.entry = null
-            root.error = "Tracker helper stopped. Check Bun is installed."
+            root.error = "Tracker helper stopped. Check the pupler-cli path."
             restart.restart()
         }
     }

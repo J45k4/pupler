@@ -6,7 +6,7 @@ global public_origin = 0;
 global public_authority = 0;
 global public_host = 0;
 
-// The listener stays on loopback. A reverse proxy may preserve the public
+// A reverse proxy may preserve the public
 // Host header or supply the local listener address. Forwarding headers never
 // determine the OAuth issuer, WebAuthn relying party or allowed Origin.
 fn init_origin() {
@@ -98,10 +98,40 @@ fn serve_request(fd) {
 	return 0;
 }
 
-fn serve_local(port) {
+// The pinned HTTP library opens loopback listeners. For a container or a
+// specific interface, replace only the listener before the first poll.
+// The first word is the listener fd in libs/http/server.flex. Monolith
+// retains ownership of the socket and all request and connection limits.
+fn bind_interface(port, ip) {
+	let address = m_take(16);
+	store64(address, 2 | ((port >> 8) << 16) | ((port & 255) << 24));
+	store64(address + 8, 0);
+	let parse = ffi_symbol(libc, "inet_pton");
+	if !parse || ffi_call_i32(parse, 2, ip, address + 4, 0, 0, 0) != 1 { return 0; }
+	let fd = syscall(41, 2, 0x80801, 0, 0, 0, 0);
+	if fd < 0 { return 0; }
+	let reuse = m_take(8);
+	store64(reuse, 1);
+	syscall(3, load64(web_server), 0, 0, 0, 0, 0);
+	store64(web_server, fd);
+	if syscall(54, fd, 1, 2, reuse, 4, 0) || syscall(49, fd, address, 16, 0, 0, 0) || syscall(50, fd, 64, 0, 0, 0, 0) {
+		http_server_stop(web_server);
+		return 0;
+	}
+	return 1;
+}
+
+fn serve(port, path) {
+	let address = h_getenv("BIND_ADDRESS");
+	if !address || m_eq(address, "localhost") { address = "127.0.0.1"; }
 	// Cap each upload and the total memory retained for concurrent large bodies.
 	m_assert(web_listen(port, 31477760, 33554432, 10000), "Cannot bind loopback port");
-	m_print(1, m_cat("Pupler listening on http://localhost:", m_cat(m_int(port), "/\n")));
+	if !m_eq(address, "127.0.0.1") {
+		m_assert(bind_interface(port, address), "Cannot bind BIND_ADDRESS. Use an available IPv4 address.");
+	}
+	// A failed bind must leave the data directory untouched.
+	if app_init(path) { return 1; }
+	m_print(1, m_cat("Pupler listening on http://", m_cat(address, m_cat(":", m_cat(m_int(port), "/\n")))));
 	let mark = m_mark();
 	while 1 {
 		let timeout = 500;

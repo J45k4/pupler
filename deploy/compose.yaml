@@ -1,13 +1,26 @@
 services:
   pupler:
-    image: ${PUPLER_IMAGE:-ghcr.io/j45k4/pupler:latest}
-    container_name: pupler
+    image: ${PUPLER_IMAGE:-jaska/pupler:flexscript}
+    # Older images cannot accidentally launch their original entry point.
+    entrypoint: ["/usr/bin/tini", "--", "/app/run.sh"]
+    user: "${PUPLER_UID:-10001}:${PUPLER_GID:-10001}"
     restart: unless-stopped
     ports:
-      - "${PUPLER_BIND_ADDRESS:-0.0.0.0}:${PUPLER_PORT:-5995}:5995"
+      - "${PUPLER_BIND_ADDRESS:-127.0.0.1}:${PUPLER_PORT:-5995}:${PUPLER_PORT:-5995}"
     environment:
-      PUPLER_VERSION: ${PUPLER_VERSION:-latest}
-      PORT: "5995"
-      DATA_PATH: ${DATA_PATH:-/data}
+      PORT: "${PUPLER_PORT:-5995}"
+      BIND_ADDRESS: 0.0.0.0
+      DATA_PATH: /data
+      PUBLIC_ORIGIN:
+      TRUSTED_PROXY_IPS:
+      PUPLER_ENCRYPTION_KEY:
+      PUPLER_CLOCKIFY_FULL_HISTORY_START:
+      PUPLER_DISABLE_JOB_WORKER:
+      PUPLER_FLEX_JOBS:
+      TZ:
     volumes:
-      - ${PUPLER_DATA_DIR:-./data}:/data
+      - type: bind
+        source: ${PUPLER_DATA_DIR:-./data}
+        target: /data
+        bind:
+          create_host_path: false

@@ -1,23 +1,21 @@
 # Pupler in Flexscript
 
-This development build runs one native Linux process. Flexscript handles the
-HTTP API, Monolith renders the signed-in pages, and FlexDB stores both records
-and pictures. Bun and SQLite remain the default for the existing application.
-The two servers have separate databases, cookies, browser storage and CLI
-configuration. Changes made in one database never sync to the other.
+Pupler runs as a single native Linux process. Flexscript handles the HTTP API,
+Monolith renders the signed-in pages, and FlexDB stores both records and pictures.
+The [deployment guide](deployment.md) covers existing installations and rollback.
 
 ## Run locally
 
 From the Pupler repository root, use the local checkout in `./flexscript/`.
 It is ignored by Git and Docker. Its compiler and libraries are used together.
-This port requires the SDK web service changes described under [Toolchain](#toolchain).
+See [Toolchain](#toolchain) for the required SDK and native libraries.
 
 ```sh
 ./flex/setup.sh
 ./flex/build.sh run
 ```
 
-Open [localhost:5996](http://localhost:5996) and create the first administrator.
+Open [localhost:5995](http://localhost:5995) and create the first administrator.
 Use **localhost** consistently for passkeys and offline data. The server binds to
 IPv4 loopback. A new database is created at `./pupler.flexdb` on first launch.
 To choose a different port and database, pass both arguments in order.
@@ -34,20 +32,24 @@ the first account. Run one process per database.
 
 - The target is Linux x86-64 with glibc, the C.UTF-8 locale, zoneinfo, libsodium
   and OpenSSL 3. HTTPS connections use system CA certificates. Passkeys require
-  libfido2 with CBOR support. Only the SQLite importer needs libsqlite3.
+  libfido2 1.15 or newer with CBOR support and `fido_cred_set_attobj`.
+  The SQLite importer and test fixtures need libsqlite3.
 - Setup clones the revision in [flexscript.lock](../flexscript.lock) if the
-  directory is absent. Set `FLEXSCRIPT_REPOSITORY` to a local clone to bootstrap
-  offline. Setup preserves an existing checkout and reports revision differences.
+  directory is absent. For offline bootstrap, set `FLEXSCRIPT_REPOSITORY` to a
+  local clone and `FLEXSCRIPT_COMPILER` to a working seed. Setup preserves an
+  existing checkout and reports revision differences.
 - Setup needs a working Flexscript seed compiler. It first looks in the local
-  checkout, then on PATH. Set `FLEXSCRIPT_COMPILER` to supply a specific binary.
+  checkout and downloads a pinned, checksum-verified seed if needed. Set
+  `FLEXSCRIPT_COMPILER` to supply a specific binary. Use `--download-seed`
+  to reproduce the clean CI bootstrap.
   If the seed predates compiler annotations, `./flex/setup.sh --upgrade-seed`
   upgrades a temporary copy. Setup compares two consecutive self-builds before
   installing the compiler at `./flexscript/build/flexscript`. Clear the override
   afterwards to use that binary for application builds.
 - Building uses a POSIX shell and GNU coreutils. `./flex/build.sh build` writes
-  `dist/pupler-flex`, `dist/pupler-cli-flex` and `dist/pupler-import`. The built
+  `dist/pupler-server`, `dist/pupler-cli` and `dist/pupler-import`. The built
   server embeds its CSS, JavaScript, offline shell, icon and MCP tool schema. It
-  can run from a directory without source files or a Bun installation.
+  runs without source files, a compiler or any JavaScript runtime.
 
 The locked SDK includes the web service libraries, Monolith sync and the
 native model verifier. On a fresh checkout, build and verify them from
@@ -108,27 +110,27 @@ For source development the entry point [pupler.flex](../pupler.flex) loads
 assets from the repository. Restart after changing assets.
 
 ```sh
-FLEXSCRIPT_LIB="$PWD/flexscript/libs" ./flexscript/build/flexscript run pupler.flex 5996 pupler.flexdb
+FLEXSCRIPT_LIB="$PWD/flexscript/libs" ./flexscript/build/flexscript run pupler.flex 5995 pupler.flexdb
 ```
 
 ## Try a copy of existing data
 
-Use a **consistent backup** from the current Bun schema and its matching
+Use a **consistent backup** from the final SQLite schema and its matching
 `files/` tree. Use the existing [backup procedure](deployment.md) to include
 committed WAL data. A copy of just the open SQLite file can miss recent changes.
 Keep the original backup. The native importer opens SQLite read-only and writes
-to a new destination. It never runs Bun migrations or switches either service.
+to a new destination. It leaves service activation to the operator.
 
 ```sh
 ./flex/build.sh import /path/to/backup/pupler.db ./trial.flexdb /path/to/backup/files
-./dist/pupler-flex 5996 ./trial.flexdb
+./dist/pupler-server 5995 ./trial.flexdb
 ```
 
 The optional third argument defaults to `files` beside the SQLite file. The
 importer checks SQLite integrity, foreign keys, tables and columns. It imports
 IDs, sequence high water marks, relations, password hashes, passkeys, encrypted
 integration settings and file data. Attachment paths must stay inside the files
-tree without symlinks. The size limit for imported files is 64 MiB each.
+tree without symlinks. Each imported file must be smaller than 64 MiB.
 The importer reopens the temporary FlexDB, checks its integrity, ID sequences
 and attachment sizes, then publishes it without replacing an existing path.
 An interrupted import can leave a private `.import-<pid>` file.
@@ -144,7 +146,7 @@ authorization requests and tokens, and unfinished MCP uploads are excluded.
 Issue new keys and reconnect clients to the trial origin. Passkeys remain bound
 to the relying-party domain on which they were enrolled. A passkey-only account
 for another domain will need a suitable invitation or password before local use.
-Pending changes in a Bun browser profile stay in that profile. Sync them before
+Pending changes in an older browser profile stay in that profile. Sync them before
 taking the backup if they need to be included.
 
 ### Back up and restore FlexDB
@@ -154,9 +156,9 @@ the complete database and checks the private copy before publishing. Both
 arguments must refer to different paths and the destination must be new.
 
 ```sh
-./dist/pupler-flex --backup ./trial.flexdb ./trial-backup.flexdb
-./dist/pupler-flex --backup ./trial-backup.flexdb ./restored.flexdb
-./dist/pupler-flex 5996 ./restored.flexdb
+./dist/pupler-server --backup ./trial.flexdb ./trial-backup.flexdb
+./dist/pupler-server --backup ./trial-backup.flexdb ./restored.flexdb
+./dist/pupler-server 5995 ./restored.flexdb
 ```
 
 A native backup includes pictures, sync receipts and **all authentication
@@ -165,7 +167,7 @@ separate secure location. Restoring to a new path leaves the original intact.
 The server creates both sync tables together when opening an older database.
 A partial ledger or mismatched totals fail validation. A backup only knows
 about commits made before it was taken. Keep test restores off the live origin.
-To return to Bun, stop the native process and use the original Bun database.
+To roll back, restore the previous application, original database and files.
 There is no reverse importer or automatic cutover.
 
 ## Application features
@@ -242,7 +244,7 @@ The device never silently assigns an attempted write a fresh session.
 
 ## Native MCP tools and permissions
 
-Connect an MCP client to `http://localhost:5996/mcp` for local development.
+Connect an MCP client to `http://localhost:5995/mcp` for local development.
 The native server implements the 98 tools in Pupler `v0.1.8`. Use `tools/list`
 for their input schemas and `get_account` to see your current permissions.
 Existing connections keep their grants. Edit them in **Connected apps** at
@@ -279,7 +281,7 @@ or `null` for unassigned time. Team searches and reports accept
 
 For calendar reports pass an IANA `timezone` such as `Europe/Helsinki`.
 The default is UTC. The native server uses the host's zoneinfo rules.
-If Bun's bundled timezone data differs, a local date can resolve to a
+If the previous system used different zoneinfo data, a local date can resolve to a
 different UTC offset. The start is inclusive and the end exclusive. Reports
 clip work to those bounds and use complete local days for averages. Daily
 reports include empty days and return up to 31 days per page. Pass
@@ -334,11 +336,15 @@ them disabled after a later promotion.
 
 ## Configuration and CLI
 
-The native executables read exported environment variables directly. They do
-not load the Bun `.env` file or use its `DB_PATH`.
+The executables read exported environment variables directly. The server
+rejects the obsolete `DB_PATH` option. Use `DATA_PATH` to set its data directory.
 
 | Variable | Use |
 | --- | --- |
+| `DATA_PATH` | Existing directory containing `pupler.flexdb`. Defaults to the working directory. |
+| `PORT` | HTTP port. Defaults to 5995. |
+| `BIND_ADDRESS` | IPv4 listener address. Defaults to loopback. |
+| `PUPLER_VERSION` | Version string set by the packaged launcher and container. |
 | `PUBLIC_ORIGIN` | Stable HTTPS origin for a reverse proxy, OAuth URLs, invitations, Secure cookies and passkeys. HTTP is accepted only on loopback. |
 | `TRUSTED_PROXY_IPS` | Comma-separated proxy IP addresses trusted for forwarded client IPs in rate limits. Leave unset for direct access. |
 | `TZ` | Server default time zone. Browsers supply their own zone for local report periods. |
@@ -350,17 +356,17 @@ not load the Bun `.env` file or use its `DB_PATH`.
 Manual runs can contact the configured provider when a key is available. Use a
 test provider and keep automatic jobs off while comparing instances.
 
-The native CLI defaults to `http://127.0.0.1:5996`. Use `PUPLER_BASE_URL` or
+The native CLI defaults to `http://127.0.0.1:5995`. Use `PUPLER_BASE_URL` or
 `--base-url` to override it. Supply a personal key in `PUPLER_API_KEY` or
 set `PUPLER_USERNAME` and `PUPLER_PASSWORD` for a temporary login. The saved URL
 uses `$XDG_CONFIG_HOME/pupler/flex.json` or `~/.config/pupler/flex.json` unless
 `PUPLER_CONFIG_PATH` is set.
 
 ```sh
-./dist/pupler-cli-flex --help
-./dist/pupler-cli-flex --json projects list
-./dist/pupler-cli-flex time-report list --range all
-./dist/pupler-cli-flex receipt-items list --receipt-id 1
+./dist/pupler-cli --help
+./dist/pupler-cli --json projects list
+./dist/pupler-cli time-report list --range all
+./dist/pupler-cli receipt-items list --receipt-id 1
 ```
 
 ## Verification and limits
@@ -487,12 +493,12 @@ extension cannot be verified as a whole by this compiler.
 Run `python3 flexscript/scripts/test-web.py` to exercise the SDK examples,
 loopback transport, both real receipt limits and interrupted transactions.
 Pupler's
-[HTTP permission tests](../flex/tests/permissions.ts) check the 98 tools
+[HTTP permission tests](../test/permissions.flex) check the 98 tools
 against an independent permission list. They stop authorized probes at
 argument validation. Separate functional tests run the operations.
-[Native API tests](../flex/tests/api.ts) exercise real token exchange,
-expiry and restart using temporary FlexDB copies. They also connect the
-Monolith queue to a real native server using a test IndexedDB implementation.
+[Native OAuth tests](../test/oauth.flex) exercise real token exchange,
+expiry and restart using temporary FlexDB copies. The [offline tests](../test/device-store.flex) connect the
+Monolith queue to a real native server using Chromium’s IndexedDB implementation.
 They cover a dropped reply followed by a killed process, version 1 queues,
 account switches, concurrent tabs with and without a lock, and discarding a
 conflict. Timer tests include switches followed by edits and stops, clock
@@ -501,34 +507,20 @@ Migration tests import signed timestamps, edit the result and restart.
 Shell checks run the packaged worker against a cache test double.
 These tests exercise integration boundaries outside the formal proofs.
 
-Run `bun install --frozen-lockfile` for test dependencies, then run
-`./flex/build.sh test`. This runs the proof checks, builds all binaries and
-exercises isolated native databases, migration and recovery, account permissions,
-reports, offline sync, MCP and a local Clockify fixture. Shared tests import a
-freshly migrated SQLite fixture and exercise the native server over HTTP with
-both CLIs and the MCP SDK. Run `bun test ./test` separately for the existing Bun application.
-Browser layout and interaction checks are manual.
+With Chromium or Chrome installed, run `./flex/build.sh test`.
+This runs the proof checks, builds all binaries
+and exercises isolated native databases, migration and recovery, account
+permissions, reports, offline sync, Puplerbar, the CLI, MCP and a local
+Clockify fixture. See [testing](testing.md) for focused commands.
 
 The native schema lives in [schema.flex](../flex/schema.flex). The importer
-checks the source tables and columns against it. To run the new MCP scenarios
-on their own after building, use
+checks source tables and columns against it. [tools.json](../flex/mcp/tools.json)
+is the embedded MCP catalog. The HTTP tests compare `tools/list` to this
+file and check each tool's permissions.
 
-```sh
-PUPLER_TEST_SERVER=flex bun test ./flex/tests/permissions.ts ./flex/tests/mcp-products-todos.ts ./flex/tests/mcp-time.ts
-```
-
-Run `bun flex/mcp/catalog.ts --check` to compare [tools.json](../flex/mcp/tools.json)
-with the released Bun server. This needs the local Git tag `v0.1.8`, `tar` and
-the test dependencies. It extracts the reference sources into a temporary
-directory, starts a server with an isolated database and calls `tools/list`.
-To target a newer release, update `revision` in [catalog.ts](../flex/mcp/catalog.ts),
-run the same command without `--check`, review the changed contracts and
-update the handlers and tests before rebuilding.
-
-This is a development build. The release installer, Docker entry point, update
-service and production data paths still belong to Bun. The native update
-endpoint reports updates as unsupported. API collections generally default to
-200 rows and accept `limit` up to 500 and `offset` for paging. Use narrower date
-ranges for reports that exceed the 8 MiB JSON response limit. The current native
-transport accepts HTTP/1.x requests with a known body length, serves one request
-at a time and relies on a local proxy for public HTTPS.
+The update endpoint reports browser updates as unsupported. Use the
+[deployment tools](deployment.md) to switch releases. API collections generally
+default to 200 rows and accept `limit` up to 500 and `offset` for paging.
+Use narrower date ranges for reports that exceed the 8 MiB JSON response
+limit. The transport accepts HTTP/1.x requests with a known body length,
+serves one request at a time and relies on a proxy for public HTTPS.

@@ -2,7 +2,6 @@ import "web/pages.flex";
 import "copy.flex";
 
 fn app_init(path) {
-	init_runtime();
 	if !init_origin() || !init_limits() || !open_store(path) { m_print(2, m_cat(problem, "\n")); return 1; }
 	default_zone = h_getenv("TZ");
 	init_auth();
@@ -99,20 +98,55 @@ fn app_request(fd) {
 	return reply(fd, status, "application/json; charset=utf-8", encoded, cookie_header);
 }
 
+fn configured_store() {
+	if h_getenv("DB_PATH") {
+		m_print(2, "DB_PATH is obsolete. Set DATA_PATH to the directory containing pupler.flexdb.\n");
+		return 0;
+	}
+	let dir = h_getenv("DATA_PATH");
+	if !dir { dir = "."; }
+	if !h_isdir(dir) {
+		m_print(2, "DATA_PATH must be an existing directory.\n");
+		return 0;
+	}
+	let path = m_cat(dir, "/pupler.flexdb");
+	// Refuse a fresh first-admin setup beside an unmigrated database.
+	// lstat also catches a dangling symlink, including a broken data mount.
+	let stat = m_take(144);
+	let old = syscall(6, m_cat(dir, "/pupler.db"), stat, 0, 0, 0, 0);
+	let current = syscall(6, path, stat, 0, 0, 0, 0);
+	if (old && old != -2) || (current && current != -2) {
+		m_print(2, "Cannot inspect DATA_PATH. Check directory access and the service UID.\n");
+		return 0;
+	}
+	if !old && current {
+		m_print(2, "Existing SQLite data detected. Stop writers, back up the data, then run ./run.sh migrate.\n");
+		return 0;
+	}
+	if !current && ((load64(stat + 24) & 61440) != 32768 || !load64(stat + 48)) {
+		m_print(2, "Expected a non-empty regular pupler.flexdb. Check the data mount or restore a backup.\n");
+		return 0;
+	}
+	return path;
+}
+
 fn main(argc, argv) {
 	if mono_source_entry(load64(argv)) { return mono_native(argc, argv); }
 	h_environment(argc, argv);
 	let backup = argc > 1 && m_eq(load64(argv + 8), "--backup");
 	if backup && argc == 4 { return backup_store(load64(argv + 16), load64(argv + 24)); }
 	if backup || argc > 3 || (argc > 1 && m_eq(load64(argv + 8), "--help")) {
-		m_print(1, "Usage: pupler-flex [PORT [FILE.flexdb]]\n       pupler-flex --backup SOURCE.flexdb NEW.flexdb\nDefaults to localhost:5996 and pupler.flexdb\n");
+		m_print(1, "Usage: pupler-server [PORT [FILE.flexdb]]\n       pupler-server --backup SOURCE.flexdb NEW.flexdb\nDefaults to BIND_ADDRESS=127.0.0.1, PORT=5995 and DATA_PATH=./ (pupler.flexdb)\n");
 		return backup || argc > 3;
 	}
-	let port = 5996;
-	let path = "pupler.flexdb";
+	let port = 5995;
 	if argc > 1 { port = m_number(load64(argv + 8)); }
-	if argc > 2 { path = load64(argv + 16); }
+	else if h_getenv("PORT") { port = m_number(h_getenv("PORT")); }
 	m_assert(port > 0 && port <= 65535, "Invalid port");
-	if app_init(path) { return 1; }
-	return serve_local(port);
+	let path = 0;
+	if argc > 2 { path = load64(argv + 16); }
+	else { path = configured_store(); }
+	if !m_len(path) { return 1; }
+	init_runtime();
+	return serve(port, path);
 }

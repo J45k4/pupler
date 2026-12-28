@@ -9,35 +9,29 @@ on:
   pull_request:
   workflow_dispatch:
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 jobs:
   test:
     name: Run tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    env:
+      DEBIAN_FRONTEND: noninteractive
 
     steps:
+      - name: Install native libraries and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates chromium curl git libfido2-1 libsodium23 libsqlite3-0 libssl3t64 tzdata
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Run API tests
-        run: bun run test:api
-
-      - name: Run end-to-end tests
-        run: bun run test:e2e
+      - name: Bootstrap the pinned compiler
+        run: ./flex/setup.sh --download-seed
+      - name: Verify the native application
+        run: ./flex/build.sh test
 
   docker-build:
     name: Build Docker image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs:
       - test
 
@@ -58,12 +52,14 @@ jobs:
 
           if [[ "${GITHUB_REF}" == refs/heads/master ]]; then
             tags+=$'\n'"jaska/pupler:latest"
+            tags+=$'\n'"jaska/pupler:flexscript"
           fi
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             version="${GITHUB_REF#refs/tags/}"
             tags+=$'\n'"jaska/pupler:${version}"
             tags+=$'\n'"jaska/pupler:latest"
+            tags+=$'\n'"jaska/pupler:flexscript"
           fi
 
           {
@@ -72,6 +68,27 @@ jobs:
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the native image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: ${{ steps.tags.outputs.value }}
+          build-args: |
+            version=${{ steps.slug.outputs.sha7 }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Bootstrap the pinned compiler for the smoke test
+        run: ./flex/setup.sh --download-seed
+
+      - name: Exercise the built image
+        run: ./flex/build.sh smoke --image "jaska/pupler:${{ steps.slug.outputs.sha7 }}" "${{ steps.slug.outputs.sha7 }}"
+
       - name: Log in to Docker Hub
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
@@ -79,17 +96,11 @@ jobs:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.tags.outputs.value }}
-          build-args: |
-            version=${{ steps.slug.outputs.sha7 }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Publish the tested image
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.tags.outputs.value }}
+        run: |
+          while IFS= read -r tag; do
+            docker push "$tag"
+          done <<< "$TAGS"

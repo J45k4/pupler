@@ -8,14 +8,19 @@ variables:
 
 test:
   stage: test
-  image: oven/bun:1
+  image: debian:trixie-slim
+  variables:
+    DEBIAN_FRONTEND: noninteractive
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
   script:
-    - bun install --frozen-lockfile
-    - bun run test:api
-    - bun run test:e2e
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates chromium curl git libfido2-1 libsodium23 libsqlite3-0 libssl3t64 tzdata
+    - ./flex/setup.sh --download-seed
+    - ./flex/build.sh test
+    - PUPLER_VERSION="local-$CI_COMMIT_SHORT_SHA" ./scripts/build-release.sh
+    - ./flex/build.sh smoke --release dist/release "local-$CI_COMMIT_SHORT_SHA"
 
 docker-build:
   stage: build

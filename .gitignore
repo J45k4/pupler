@@ -10,7 +10,6 @@ pupler.db
 *.sqlite-wal
 node_modules
 .env
-src/generated
 .DS_Store
 dist/
 files
@@ -19,3 +18,6 @@ backups
 /flexscript/
 *.flexdb
 *.flexdb.*
+
+/deploy/data/
+server.env

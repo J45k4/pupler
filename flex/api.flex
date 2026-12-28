@@ -3,6 +3,12 @@ import "routes.flex";
 
 fn method_error() { return fail(405, "Method not allowed."); }
 
+fn service_version() {
+	let version = h_getenv("PUPLER_VERSION");
+	if m_len(version) { return version; }
+	return "flexscript-dev";
+}
+
 fn account_collection(name, method, id, key_text) {
 	if !browser_session() { return denied(); }
 	if m_eq(method, "GET") && !key_text { return collection(name); }
@@ -20,10 +26,10 @@ fn account_collection(name, method, id, key_text) {
 
 fn update_status(method) {
 	if !admin_session() { return denied(); }
-	if m_eq(method, "POST") { return fail(409, "In-app updates require a release installation."); }
+	if m_eq(method, "POST") { return fail(409, "Use the deployment tools to update this server."); }
 	if !reading() { return method_error(); }
 	let out = j_object();
-	j_add(out, "version", j_text("flexscript-dev"));
+	j_add(out, "version", j_text(service_version()));
 	j_add(out, "supported", boolean(0));
 	j_add(out, "latest", nothing());
 	j_add(out, "available", boolean(0));
@@ -83,7 +89,11 @@ fn api_job_stream(method, path, subject, params, provided, registry) {
 fn api_operation(method, path, subject, params, provided, registry) {
 	let body = api_body(provided);
 	if !body { return 0; }
-	if m_eq(path, "/version") { return j_parse("{\"version\":\"flexscript-dev\"}"); }
+	if m_eq(path, "/version") {
+		let out = j_object();
+		j_add(out, "version", j_text(service_version()));
+		return out;
+	}
 	if m_eq(path, "/api/update") { return update_status(method); }
 	if m_eq(path, "/api/offline/snapshot") { return offline_snapshot(); }
 	if m_eq(path, "/api/offline/sync") { return sync_offline(method, body); }

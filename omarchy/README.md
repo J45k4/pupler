@@ -24,10 +24,12 @@ disable Stop and recover on the next successful poll. The helper checks the
 displayed entry ID again before stopping, so a changed timer is not stopped.
 Pupler requires a project before stopping; assign it in the Time page if needed.
 
-Requires Omarchy's Quickshell plugin system and Bun on the shell's PATH.
+Puplerbar uses Quickshell and the native `pupler-cli tracker` helper.
+Build with `./flex/build.sh build` and put `dist/pupler-cli` on the desktop
+PATH, or use the CLI from an extracted Linux release.
 
-1. Update Pupler with the included database migration (`bun run prisma:migrate:deploy`)
-   and restart it. In **Settings → API keys**, create a key named `Omarchy toolbar`.
+1. In **Settings → API keys**, create a key named `Omarchy toolbar`. Create
+   a replacement key after migrating to FlexDB.
 2. After installing, click **Set up Pupler** in the toolbar. Enter the server
    URL and paste the API key, then choose **Save and connect**. The key is
    checked before saving to `~/.config/pupler/omarchy.json` with permissions
@@ -59,7 +61,7 @@ Requires Omarchy's Quickshell plugin system and Bun on the shell's PATH.
    omarchy plugin enable puplerbar --section right
    ```
 
-If Bun is not on the desktop PATH, set `"bunPath": "/absolute/path/to/bun"`
+To select a specific CLI, set `"cliPath": "/absolute/path/to/pupler-cli"`
 in the widget's shell.json layout entry. Saved credentials take effect immediately.
 Keys are never passed on the
 command line or emitted in helper output.

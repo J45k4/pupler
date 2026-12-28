@@ -1,0 +1,26 @@
+name: MCP SDK compatibility
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    container: node:24-trixie-slim
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install native libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git libfido2-1 libsodium23 libsqlite3-0 libssl3t64 tzdata
+      - uses: actions/checkout@v4
+      - name: Install the optional MCP client
+        run: npm ci --ignore-scripts --prefix test/mcp-sdk --no-fund --no-audit
+      - name: Bootstrap the pinned compiler
+        run: ./flex/setup.sh --download-seed
+      - name: Run interoperability tests
+        run: ./flex/build.sh test-mcp-sdk -v

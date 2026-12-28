@@ -1,63 +1,92 @@
-# Testing
+# Testing Pupler
 
-Run the full suite with `bun test`. Tests start temporary Pupler servers and
-SQLite databases; they do not use the installed service or its data.
-
-For focused checks:
+Use Linux x86-64 with the [native libraries](development.md), Bash, tar,
+gzip and Chromium or Google Chrome. The Flexscript compiler and libraries
+come from the Git-ignored `./flexscript` checkout.
 
 ```sh
-bun test test/punisher.test.ts
-bun test --timeout 30000 test/mcp.test.ts test/mcp-time.test.ts test/mcp-time-math.test.ts
-bun test test/api.test.ts test/e2e.test.ts
-bun test test/migrations.test.ts
-bun test test/api-cache.test.ts test/fetch-optimization.test.ts test/offline.test.ts test/offline-refresh.test.ts test/static-assets.test.ts
-bun test test/data-updates.test.ts test/time-changes.test.ts test/receipt-page-data.test.ts
+./flex/setup.sh
+./flex/build.sh test
 ```
 
-## Punisher security suite
+This runs the SDK and application proofs, checks negative controls, builds
+the server, importer and CLI, and runs all 240 cases with the
+[Flexscript runner](../test/main.flex). Each case has a private working
+directory, fresh processes and loopback ports. SQLite fixtures use the
+[legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.
 
-`test/punisher.test.ts` is the security regression suite. Its main scope is
-**authentication and authorization**: protected API routes and `/mcp` must reject
-missing or invalid credentials across HTTP methods, and users must not gain
-access to another user's time entries. It also checks that a browser session
-cannot stand in for an MCP OAuth token or an upload link.
+The 26 browser module cases use a headless Chromium worker and an isolated
+profile to exercise the JavaScript embedded in the server. They cover
+calculations, cache policy, IndexedDB, Web Locks, tab coordination and
+outbox recovery. Set `CHROME_BIN` to an absolute executable path if needed.
+A missing browser fails these cases. No user browser profile is used.
+Verify page layout and interaction manually.
 
-The suite covers related security boundaries: cross-origin browser mutations,
-trusted public-origin configuration, safe image responses, and administrator-only
-update checks. Public login, OAuth discovery, registration, and authorization
-routes have different access rules, so they are not part of Punisher's
-protected-route loop.
+## Focused regression tests
 
-`/mcp/uploads/:token` uses a short-lived, single-use upload token rather than a
-session or ordinary OAuth bearer token. Punisher checks that an invalid link is
-rejected. `test/mcp.test.ts` tests the complete upload lifecycle, OAuth code and
-refresh flows, scopes, revocation, and shopping-list viewer/editor permissions.
-`test/mcp-time.test.ts` connects the MCP SDK to isolated HTTP servers with OAuth
-and checks all 39 time, project and client tools, including permissions, timer
-races, rollback and agreement with the web API. `test/mcp-time-math.test.ts`
-checks calendar boundaries, daylight saving changes, gap detection and overlaps.
+Use `./flex/build.sh test-integration` to rebuild and run without the proofs.
+Pass `--filter` with a case-sensitive substring to select cases, `-v` to see
+case names, `-x` to stop at the first failure or `--json` for a machine-readable
+summary. An empty selection fails. The summary counts one process result per
+case. The separate native check count includes fixture and transport checks.
+After building the test runner once, use
+`dist/pupler-tests` from the repository root to repeat tests on the same binaries.
 
-API and migration behavior live in `test/api.test.ts` and
-`test/migrations.test.ts`; `test/e2e.test.ts` checks HTTP integration. Keep
-automated tests focused on behavior and permissions. Inspect visual UI changes
-in a browser instead of adding brittle DOM or screenshot assertions.
+```sh
+./flex/build.sh test-integration -v --filter 'mcp-time /'
+dist/pupler-tests --filter 'passkeys /'
+dist/pupler-tests --filter 'punisher /'
+dist/pupler-tests --filter 'offline'
+dist/pupler-tests --filter 'Clockify'
+./flex/build.sh verify
+```
 
-## Mobile action refresh checks
+[Authorization tests](../test/authorization.flex) exercise credentials and
+account isolation across both the original API contract and registered native
+routes. [Permission tests](../test/permissions.flex) compare the 98 MCP tools
+against an independent [list of required scopes](../test/fixtures/mcp-scopes.json).
+The local Clockify fixture
+controls pagination, failures and delayed responses. The service test runs
+the real installer, updater and backup scripts with an isolated service
+manager fixture.
 
-Use headless Chrome with a phone viewport and network emulation (800 ms latency,
-400 kbps download, 100 kbps upload). Hold follow-up API reads and offline sync
-requests separately so successful saves and durable local actions can be checked
-before background requests finish. Release captured old responses afterwards and
-check that they do not undo the newer state.
+See [proof coverage and assumptions](flexscript.md#verification-and-limits)
+and the [optional Z3 cross-check](flexscript.md#native-model-verification).
 
-Check timer start/stop/edit/discard, shopping changes and the overview in the
-same tab and another tab. Include a frozen/resumed tab, a real offline reload,
-device storage failure, reconnect, and verification that sync creates no duplicate
-records. Check report edits/deletions, duration and client/project totals,
-pending reloads, discarding unsent work and editing again after acknowledgement.
+## Optional official MCP SDK
 
-For other forms, confirm saved values and removed records appear immediately
-while their refresh is held. Include image upload/replacement/removal, filtered
-receipt creation and paging, inventory moves and consumption, project merge,
-account controls, integrations and locations. Use isolated test databases, local
-vendor fixtures and a virtual WebAuthn authenticator on localhost.
+The default suite uses a native JSON-RPC client. To check interoperability
+with the official TypeScript SDK, install Node 24 or newer and npm, then run
+these commands from the repository root.
+
+```sh
+npm ci --ignore-scripts --prefix test/mcp-sdk
+./flex/build.sh test-mcp-sdk
+```
+
+The [compatibility runner](../test/mcp-sdk/main.flex) reuses the Flexscript MCP
+scenarios. The [SDK client](../test/mcp-sdk/client.mjs) connects to a temporary
+server over Streamable HTTP. It checks initialization and discovery and makes
+tool calls for products, receipts, projects, clients, time tracking and other
+resources. The native client also checks raw HTTP failures and headers.
+Only this optional check needs npm packages. It can also be started manually
+with the **MCP SDK compatibility** workflow.
+
+## Standalone release and container
+
+These tests use generated accounts, isolated storage and loopback ports. The
+container test needs a local Docker daemon. Each run verifies the migration
+guard, host and origin checks, the packaged version, a write, backup locking
+and data after restore. The test enrolls a software passkey and checks both
+password and signed passkey login after restart. This catches systems that
+ship libfido2 without the required attestation API.
+
+```sh
+PUPLER_VERSION=local-check ./scripts/build-release.sh
+./flex/build.sh smoke --release dist/release local-check
+docker build --build-arg version=local-check -t pupler:local-check .
+./flex/build.sh smoke --image pupler:local-check local-check
+```
+
+CI tests the extracted archive and the same container image it publishes.
+Use the [release checklist](deployment-readiness.md) before a live cutover.

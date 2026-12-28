@@ -3,12 +3,9 @@ version = 1
 name = "pupler"
 
 [setup]
-script = ""
+script = "./flex/setup.sh"
 
 [[actions]]
 name = "Run"
 icon = "run"
-command = '''
-bun install &&
-bun run ./src/main.ts
-'''
+command = "./run.sh"
