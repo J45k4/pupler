@@ -76,6 +76,11 @@ fn run_mcp_integration() {
 		check(h_has(header_of(challenge, "www-authenticate"), "oauth-protected-resource/mcp"), "Missing resource discovery");
 		let key = create("/api/auth/api-keys", obj("name", j_text("test")));
 		ping(text_at(key, "key"), 401);
+		// Two connections with the same client name must track activity independently.
+		authorize("receipts:read", cookie);
+		let unused = item(grants(cookie), 0);
+		check(valid_time(text_at(unused, "created_at")), "Missing connection time");
+		expect(unused, "last_used_at", j_nothing());
 		let auth = connect_mcp("receipts:read");
 		ping(text_at(auth, "refresh_token"), 401);
 		let tools = list_tools(mcp_token);
@@ -88,7 +93,10 @@ fn run_mcp_integration() {
 		expect(account, "user.username", j_get(credentials(), "username"));
 		expect(account, "scopes", one(j_text("receipts:read")));
 		forbidden(mcp_token, "list_inventory_items", 0, "inventory:read");
-		let grant = item(grants(cookie), 0);
+		let connections = grants(cookie);
+		count_is(connections, 2);
+		equal(item(connections, 1), unused);
+		let grant = item(connections, 0);
 		check(valid_time(text_at(grant, "last_used_at")), "Missing grant usage time");
 		patch(connection_path(grant), obj("scope", j_text("inventory:read")));
 		expect(mcp("list_inventory_items", 0), "items", j_array());

@@ -15,13 +15,22 @@ fn settings_page(parent) {
 		while i < size_of(grants) && i < page * 16 {
 			let row = record("oauth_grants", item_at(grants, i));
 			let client = find_text("oauth_clients", "id", field(row, "client_id"));
-			let line = box(card, "record");
+			let line = box(card, "record connection");
 			let info = box(line, "row-main");
-			node(info, "strong", 0, field(client, "name"));
+			let heading = box(info, "inline connection-heading");
+			node(heading, "strong", 0, field(client, "name"));
+			moment(node(heading, "span", "muted", "Connected "), field(row, "created_at"), "instant");
+			let used = field(row, "last_used_at");
+			if m_len(used) { moment(node(heading, "span", "muted", "Last used "), used, "instant"); }
+			else { node(heading, "span", "muted", "Never used"); }
 			let enabled = effective_scopes(field(row, "scope"), admin());
 			note(info, enabled);
-			if m_len(field(row, "revoked_at")) { label(line, "Revoked"); }
-			else {
+			let revoked = field(row, "revoked_at");
+			if m_len(revoked) {
+				let revocation = box(line, "connection-revoked");
+				label(revocation, "Revoked");
+				moment(revocation, revoked, "instant");
+			} else {
 				let path = m_cat("/api/auth/connections/", field(row, "id"));
 				let details = node(info, "details", 0, 0);
 				node(details, "summary", 0, "Edit permissions");

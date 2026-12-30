@@ -225,6 +225,15 @@ input::file-selector-button { font: inherit; margin-right: .9rem; border: none; 
 .map canvas:active { cursor: grabbing }
 .map .card-heading button { min-width: 2rem }
 .map .actions a { margin-left: auto }
+.connection-heading { align-items: baseline; gap: .16rem 1rem }
+.connection-heading strong { min-width: 7.5rem }
+.connection-heading time { color: var(--ink) }
+.connection-revoked { display: grid; justify-items: end; flex: none }
+@media (max-width: 720px) {
+	.connection .row-main { flex-basis: 13.5rem }
+	.connection-heading { flex-direction: column }
+	.connection-revoked { display: flex; flex-basis: 100%; gap: .4rem; align-items: baseline }
+}
 .permission { display: flex; align-items: flex-start; gap: .75rem; font-size: .94rem; font-weight: 500; cursor: pointer }
 .permission input { width: 1.15rem; min-width: 1.15rem; min-height: 0; height: 1.15rem; margin: .08rem 0 0; accent-color: var(--accent) }
 .consent, .card code { overflow-wrap: anywhere }
