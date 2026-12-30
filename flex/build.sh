@@ -52,6 +52,7 @@ build_all() {
 }
 case ${1:-build} in
 	build) build_all ;;
+	converter) build_native flex/import.flex dist/pupler-import ;;
 	verify) exec sh flex/proofs/check.sh "$compiler" ;;
 	verify-models)
 		if [ "$#" -gt 2 ]; then echo 'Choose one model verification mode.' >&2; exit 1; fi
@@ -88,5 +89,5 @@ case ${1:-build} in
 		shift
 		build_native scripts/smoke-release.flex dist/pupler-smoke
 		exec dist/pupler-smoke "$@" ;;
-	*) echo 'Usage: flex/build.sh [build|verify|verify-models|test|test-integration|test-mcp-sdk|smoke|run [PORT [FILE]]|backup SOURCE NEW|cli ARGS...|import SQLITE FILE [FILES]]' >&2; exit 1 ;;
+	*) echo 'Usage: flex/build.sh [build|converter|verify|verify-models|test|test-integration|test-mcp-sdk|smoke|run [PORT [FILE]]|backup SOURCE NEW|cli ARGS...|import SQLITE [NEW.flexdb [FILES]]]' >&2; exit 1 ;;
 esac

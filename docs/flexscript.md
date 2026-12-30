@@ -118,16 +118,21 @@ FLEXSCRIPT_LIB="$PWD/flexscript/libs" ./flexscript/build/flexscript run pupler.f
 Use a **consistent backup** from the final SQLite schema and its matching
 `files/` tree. Use the existing [backup procedure](deployment.md) to include
 committed WAL data. A copy of just the open SQLite file can miss recent changes.
-Keep the original backup. The native importer opens SQLite read-only and writes
-to a new destination. It leaves service activation to the operator.
+Keep the original backup. The [importer](../flex/import.flex) opens SQLite
+read-only and writes to a new destination. Run it from source with the local
+SDK or use the [standalone executable](deployment.md#convert-on-a-separate-server).
 
 ```sh
-./flex/build.sh import /path/to/backup/pupler.db ./trial.flexdb /path/to/backup/files
+FLEXSCRIPT_LIB="$PWD/flexscript/libs" ./flexscript/build/flexscript run flex/import.flex /path/to/backup/pupler.db ./trial.flexdb
 ./dist/pupler-server 5995 ./trial.flexdb
 ```
 
-The optional third argument defaults to `files` beside the SQLite file. The
-importer checks SQLite integrity, foreign keys, tables and columns. It imports
+The second argument defaults to `pupler.flexdb` beside the SQLite file. The
+optional third argument defaults to `files/` in that same source directory.
+`DATA_PATH=/path/to/backup ./dist/pupler-import --migrate` reads `pupler.db`
+and writes `pupler.flexdb` in that directory.
+
+The importer checks SQLite integrity, foreign keys, tables and columns. It imports
 IDs, sequence high water marks, relations, password hashes, passkeys, encrypted
 integration settings and file data. Attachment paths must stay inside the files
 tree without symlinks. Each imported file must be smaller than 64 MiB.

@@ -10,7 +10,7 @@ come from the Git-ignored `./flexscript` checkout.
 ```
 
 This runs the SDK and application proofs, checks negative controls, builds
-the server, importer and CLI, and runs all 240 cases with the
+the server, importer and CLI, and runs all 242 cases with the
 [Flexscript runner](../test/main.flex). Each case has a private working
 directory, fresh processes and loopback ports. SQLite fixtures use the
 [legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.
@@ -34,6 +34,8 @@ After building the test runner once, use
 
 ```sh
 ./flex/build.sh test-integration -v --filter 'mcp-time /'
+dist/pupler-tests --filter 'standalone SQLite converter'
+dist/pupler-tests --filter 'Flexscript source importer'
 dist/pupler-tests --filter 'passkeys /'
 dist/pupler-tests --filter 'punisher /'
 dist/pupler-tests --filter 'offline'

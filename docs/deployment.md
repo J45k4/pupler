@@ -7,6 +7,8 @@ backups on a separate disk or backup service.
 
 ## Migrate an existing installation
 
+For a host without a checkout, see [the standalone importer](#convert-on-a-separate-server).
+
 1. Sync pending browser changes on every device. Verify that an administrator
    can sign in with a password or a passkey for the target domain. Keep the
    existing `PUPLER_ENCRYPTION_KEY` for encrypted integrations.
@@ -49,6 +51,35 @@ Rollback to the previous version requires its original SQLite database, files
 and configuration. FlexDB writes do not flow back to SQLite. If users have
 already made changes after the switch, preserve the current FlexDB and reconcile
 those changes before restarting an older installation.
+
+### Convert on a separate server
+
+Build the [Flexscript importer](../flex/import.flex) with
+`./flex/build.sh converter`. Copy just `dist/pupler-import` to the Linux x86-64
+server. It runs offline with glibc, the C.UTF-8 locale and `libsqlite3.so.0`.
+It requires no shell, compiler or SQLite command-line tool and leaves service
+activation to you.
+
+Sync devices, stop all writers and back up SQLite (including its WAL) and
+`files/`. Run the following as the service user. If the installation uses a
+custom directory, use the `PUPLER_DATA_DIR` saved in `~/.pupler/.env`.
+
+```sh
+./pupler-import "$HOME/.pupler/data/pupler.db"
+```
+
+By default the importer reads `files/` beside the SQLite file and writes a new
+`pupler.flexdb` there. It refuses to overwrite an existing destination.
+To keep the output separate or use another attachment directory, supply both
+paths explicitly. The destination directory must already exist.
+
+```sh
+./pupler-import /backup/pupler.db /srv/pupler-native/pupler.flexdb /backup/files
+```
+
+After checking the result, set the **native** service's `DATA_PATH` to the
+directory containing `pupler.flexdb`. The [user installer](../service/README.md)
+calls that directory `PUPLER_DATA_DIR`. The old SQLite server cannot use FlexDB.
 
 ## Native release
 

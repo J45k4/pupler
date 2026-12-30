@@ -49,6 +49,83 @@ fn change_source(statement) {
 	return close_sql();
 }
 fn run_migration() {
+	if begin_case("native / standalone SQLite converter includes committed WAL records and attachments without replacing data") {
+		// Run the copied executable outside the checkout with no tools on PATH.
+		let tool = temp("pupler-import");
+		let executable = file_bytes(importer_exe());
+		h_save_bytes(tool, j_value(executable), j_first(executable), 448);
+		let isolated = obj("PATH", j_text(temp("no-tools")));
+		let source = temp("old data/legacy.db");
+		h_mkdir(h_dir(source));
+		new_sql(source);
+		sql("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+		sql(h_cat3(
+			"INSERT INTO users (name,username,password_hash,is_admin,created_at,updated_at) VALUES ('Test','test','",
+			fixture_hash(), "',1,'2026-04-04T20:22:23.123Z','2026-04-04T20:22:23.123Z')"
+		));
+		sql("INSERT INTO files(path,content_type,filename,size_bytes,created_at) VALUES ('a.png','image/png','a.png',0,'2026-04-04T20:22:23Z')");
+		sql(h_cat(
+			"INSERT INTO receipts(store_name,currency,purchased_at,picture_file_id,created_at,updated_at) VALUES ",
+			"('Market','EUR','2026-04-04T20:22:23Z',1,'2026-04-04T20:22:23Z','2026-04-04T20:22:23Z')"
+		));
+		let original = h_sha(source);
+		let wal = h_cat(source, "-wal");
+		let committed = h_sha(wal);
+		let command = h_args(tool, "old data/legacy.db", 0, 0, 0, 0);
+		let target = temp("old data/pupler.flexdb");
+		check(h_status(run_test(command, "", isolated)) > 0 && !h_exists(target), "Published without the attachment");
+		let image = favicon();
+		let files = temp("old data/files");
+		h_mkdir(files);
+		h_save_bytes(h_join(files, "a.png"), j_value(image), j_first(image), 384);
+		success(run_test(command, "", isolated));
+		let digest = h_sha(target);
+		check(h_status(run_test(command, "", isolated)) > 0, "Overwrote an existing destination");
+		str_eq(h_sha(target), digest);
+		let uploads = temp("custom uploads");
+		check(!syscall(82, files, uploads, 0, 0, 0, 0), "Cannot move attachment directory");
+		success(run_test(h_args(tool, source, imported_file(), uploads, 0, 0), "", isolated));
+		unlink(h_join(uploads, "a.png"));
+		str_eq(h_sha(source), original);
+		str_eq(h_sha(wal), committed);
+		close_sql();
+		no_intermediate(".import-");
+		check(file_mode(target) == 384 && file_mode(imported_file()) == 384, "Import permissions must be 0600");
+		launch(target, 0, 0);
+		cookie = login("test", "test-password");
+		png_bytes("/api/receipts/1/picture", image);
+		finish_case();
+	}
+	if begin_case("native / Flexscript source importer respects DATA_PATH and rejects unsafe migration paths") {
+		let dir = temp("data");
+		h_mkdir(dir);
+		let source = h_join(dir, "pupler.db");
+		let target = h_join(dir, "pupler.flexdb");
+		new_sql(source);
+		close_sql();
+		let digest = h_sha(source);
+		let settings = obj("DATA_PATH", j_text(dir));
+		let command = h_args(importer_exe(), "--migrate", 0, 0, 0, 0);
+		let obsolete = pair("DATA_PATH", j_text(dir), "DB_PATH", j_text(source));
+		check(h_status(run_test(command, "", obsolete)) > 0 && !h_exists(target), "Ignored DB_PATH");
+		let alias = temp("link.db");
+		symlink(source, alias);
+		check(h_status(convert(alias, target, 0)) > 0 && !h_exists(target), "Followed a source symlink");
+		symlink(temp("missing"), target);
+		check(h_status(run_test(command, "", settings)) > 0 && !h_exists(target), "Replaced a dangling symlink");
+		unlink(target);
+		// Running the importer in the bounded VM exhausted its instruction budget
+		// even on this empty schema. Exercise the real source entry point.
+		let compiler = h_getenv("FLEXSCRIPT_COMPILER");
+		if !h_len(compiler) { compiler = "flexscript/build/flexscript"; }
+		add(settings, "FLEXSCRIPT_LIB", j_text(h_absolute("flexscript/libs")));
+		let args = h_args(h_absolute(compiler), "run", h_absolute("flex/import.flex"), "--migrate", 0, 0);
+		success(run_test(args, "", settings));
+		str_eq(h_sha(source), digest);
+		check(h_exists(target) && !h_exists(imported_file()), "Incorrect migration directory");
+		launch(target, 0, 0);
+		finish_case();
+	}
 	if begin_case("native / SQLite migration preserves sparse IDs, sequence high water marks, credentials and relations") {
 		new_sql(sqlite_file());
 		sql(h_cat3(

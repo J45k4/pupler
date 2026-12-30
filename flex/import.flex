@@ -1,6 +1,7 @@
 // SQLite is linked only by this one-way importer. No source path is ever
 // opened for writing. Publish the new file only after closing the snapshot.
 import "copy.flex";
+import "monolith/launch.flex";
 
 global sqlite = 0;
 global source = 0;
@@ -36,7 +37,7 @@ fn finish(stmt) {
 
 fn read_snapshot(path) {
 	sqlite = ffi_open("libsqlite3.so.0");
-	if !sqlite { return fail(500, "SQLite is required for importing."); }
+	if !sqlite { return fail(500, "Import requires the SQLite shared library (libsqlite3.so.0)."); }
 	sqlite_step = sql_symbol("step");
 	sqlite_type = sql_symbol("column_type");
 	sqlite_int = sql_symbol("column_int64");
@@ -249,17 +250,24 @@ fn copy_table(fields) {
 	return finish(stmt);
 }
 
-fn main(argc, argv) {
-	if argc < 3 || argc > 4 {
-		m_print(2, "Usage: pupler-import SOURCE.sqlite NEW.flexdb [FILES_DIRECTORY]\n");
+fn import_snapshot(path, dest, files) {
+	// Reject unsafe inputs and existing destinations before reading attachments.
+	// publish_copy also enforces no replacement if another writer wins the race.
+	let info = m_take(144);
+	if syscall(6, path, info, 0, 0, 0, 0) || (load64(info + 24) & 61440) != 32768 || !load64(info + 48) {
+		m_print(2, m_cat("Expected a non-empty regular SQLite file at ", m_cat(path, "\n")));
 		return 1;
 	}
-	let path = load64(argv + 8);
-	let dest = load64(argv + 16);
-	let slash = m_len(path);
-	while slash && load8(path + slash - 1) != 47 { slash = slash - 1; }
-	files_dir = m_cat(m_slice(path, slash), "files");
-	if argc == 4 { files_dir = load64(argv + 24); }
+	if !m_len(dest) || !h_isdir(h_dir(dest)) {
+		m_print(2, "Choose a destination file in an existing directory.\n");
+		return 1;
+	}
+	let existing = syscall(6, dest, info, 0, 0, 0, 0);
+	if !existing { m_print(2, m_cat("Refusing to overwrite ", m_cat(dest, "\n"))); return 1; }
+	if existing != -2 { m_print(2, "Cannot inspect the destination path.\n"); return 1; }
+	// A missing system locale aborts startup. Check it before reserving a file.
+	init_runtime();
+	files_dir = files;
 	let tmp = m_cat(dest, m_cat(".import-", m_int(syscall(39, 0, 0, 0, 0, 0, 0))));
 	let fd = syscall(2, tmp, 0xa00c2, 384, 0, 0, 0);
 	if fd < 0 { m_print(2, "Could not reserve a private import file.\n"); return 1; }
@@ -284,5 +292,38 @@ fn main(argc, argv) {
 		return 1;
 	}
 	m_print(1, m_cat("Imported ", m_cat(m_int(imported), " records. New sign-in required.\n")));
+	m_print(1, m_cat("Created ", m_cat(dest, "\n")));
 	return 0;
+}
+
+fn import_usage(fd) {
+	m_print(fd, "Usage: pupler-import SOURCE.db [NEW.flexdb [FILES_DIRECTORY]]\n");
+	m_print(fd, "       DATA_PATH=/path/to/data pupler-import --migrate\n");
+	m_print(fd, "Stop all writers first. Defaults to pupler.flexdb and files/ beside SOURCE.db.\n");
+	return fd == 2;
+}
+
+fn main(argc, argv) {
+	// Use the same native importer for source execution, including large snapshots.
+	if mono_source_entry(load64(argv)) { return mono_native(argc, argv); }
+	if argc < 2 || argc > 4 { return import_usage(2); }
+	let path = load64(argv + 8);
+	if m_eq(path, "--help") || m_eq(path, "-h") { return import_usage(1); }
+	if m_eq(path, "--migrate") {
+		if argc != 2 { return import_usage(2); }
+		h_environment(argc, argv);
+		if h_getenv("DB_PATH") {
+			m_print(2, "Unset DB_PATH and set DATA_PATH to the source directory.\n");
+			return 1;
+		}
+		let data = h_getenv("DATA_PATH");
+		if !m_len(data) { data = "."; }
+		path = h_join(data, "pupler.db");
+	}
+	let dir = h_dir(path);
+	let dest = h_join(dir, "pupler.flexdb");
+	let files = h_join(dir, "files");
+	if argc >= 3 { dest = load64(argv + 16); }
+	if argc == 4 { files = load64(argv + 24); }
+	return import_snapshot(path, dest, files);
 }
