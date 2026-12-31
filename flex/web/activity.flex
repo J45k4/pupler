@@ -24,6 +24,7 @@ fn list_item(parent, name, row) {
 	link(main, record_title(name, row), detail_route(name, id), "row-title");
 	if m_len(field(row, "due_at")) { moment(main, field(row, "due_at"), "datetime"); }
 	if shopping(name) { node(line, "small", "quantity", item_quantity(row)); }
+	else if archived && !can_edit { node(line, "small", "muted", "Archived"); }
 	if can_edit {
 		if archived {
 			if shopping(name) { toggle_action(line, path, "removed", "false", "Restore"); }
@@ -56,65 +57,180 @@ fn quick_add(parent, name, id) {
 	return f;
 }
 
-fn list_panel(parent, name, list, preview) {
+fn list_details_link(parent, name, list) {
+	let text = "Details";
+	if may_edit(name, list) { text = "Manage"; }
+	return link(parent, text, detail_route(name, ident(list)), "text-link");
+}
+
+fn list_items_url(name, id) {
+	let key = m_cat(list_key(name), m_cat("=", m_int(id)));
+	return m_cat(route(item_table(name)), m_cat("?", key));
+}
+
+fn list_footer(card, name, list, pending, complete, removed) {
+	let foot = box(card, "list-footer");
+	let dest = list_items_url(name, ident(list));
+	if shopping(name) {
+		link(foot, m_cat(m_int(complete), " bought"), m_cat(dest, "&done=true"), "muted");
+		link(foot, m_cat(m_int(removed), " removed"), m_cat(dest, "&removed=true"), "muted");
+	} else {
+		link(foot, m_cat(m_int(pending), " open"), m_cat(dest, "&status=1"), "muted");
+		link(foot, m_cat(m_int(complete), " done"), m_cat(dest, "&status=2"), "muted");
+		link(foot, m_cat(m_int(removed), " archived"), m_cat(dest, "&status=3"), "muted");
+	}
+	list_details_link(foot, name, list);
+	return foot;
+}
+
+// Keep filters only on the dedicated list page. The board and sharing
+// page use their own unrelated "page" for lists and members.
+fn filtered_todo_url(id, omit) {
+	let out = m_buffer();
+	m_text(out, list_items_url("todo_lists", id));
+	let i = 0;
+	while i < web_field_count {
+		let col = web_field_name(i);
+		if !contains_word("todo_list_id page", col) && !m_eq(omit, col) {
+			m_text(out, "&");
+			m_text(out, enc_url_component(col));
+			m_text(out, "=");
+			m_text(out, enc_url_component(web_field_value(i)));
+		}
+		i = i + 1;
+	}
+	return m_data(out);
+}
+
+// select_rows checks account and list access before paging. Share one
+// window across all three sections, counting matches even after it fills.
+fn todo_section(batch, rows, id, state, window) {
+	let n = 0;
+	let shown = 0;
+	let i = 0;
+	while i < size_of(rows) {
+		let raw = item_at(rows, i);
+		if word(raw, 1) == id && word(raw, 4) == state {
+			if page_offer(window, 0, word(raw, 0)) > 0 {
+				if state > 1 && !shown {
+					let caption = "Done";
+					if state == 3 { caption = "Archived"; }
+					let section = node(batch, "h3", "todo-section", caption);
+					if n { attr(section, "data-continued", ""); }
+				}
+				list_item(batch, "todos", record("todos", raw));
+				shown = 1;
+			}
+			n = n + 1;
+		}
+		i = i + 1;
+	}
+	return n;
+}
+
+fn todo_feed(card, list, rows, board) {
 	let id = ident(list);
-	let path = detail_route(name, id);
+	let limit = 16;
+	let page = 1;
+	let url = list_items_url("todo_lists", id);
+	if !board && m_eq(web_path, "/todos") {
+		page = page_number(size_of(rows), limit);
+		url = filtered_todo_url(id, "page");
+	}
+	if page > 1 { link(card, "Back to first task", url, "text-link"); }
+	let feed = box(card, "todo-feed");
+	let batch = box(feed, "todo-batch");
+	attr(batch, "data-todo-page", m_int(page));
+	let window = page_init(m_take(32), (page - 1) * limit, limit);
+	let open = todo_section(batch, rows, id, 1, window);
+	let done = todo_section(batch, rows, id, 2, window);
+	let archived = todo_section(batch, rows, id, 3, window);
+	let total = open + done + archived;
+	attr(feed, "data-todo-list", m_int(id));
+	attr(feed, "data-todo-pages", m_int((total + limit - 1) / limit));
+	if board && total {
+		attr(feed, "role", "region");
+		attr(feed, "aria-label", field(list, "name"));
+		attr(feed, "tabindex", "0");
+	}
+	if !total { empty_state(batch, "No tasks to show."); }
+	if page * limit < total {
+		let next_page = m_int(page + 1);
+		let more = link(feed, "Load more tasks", m_cat(url, m_cat("&page=", next_page)), "text-link todo-more");
+		attr(more, "data-more-todos", next_page);
+	}
+	if board { list_footer(card, "todo_lists", list, open, done, archived); }
+	return feed;
+}
+
+fn todo_filter(parent, base, state, text) {
+	let url = base;
+	if state { url = m_cat(base, m_cat("&status=", m_int(state))); }
+	let tab = link(parent, text, url, 0);
+	let current = web_get("status");
+	if (!state && !m_len(current)) || state == m_number(current) { attr(tab, "aria-current", "page"); }
+	return tab;
+}
+
+fn todo_group_page(parent, id) {
+	let list = get("todo_lists", id);
+	if !visible("todo_lists", list) { return missing(); }
+	let nav = box(parent, "page-heading");
+	link(nav, "← Todo lists", "/todos", "text-link");
+	list_details_link(nav, "todo_lists", list);
+	let top = heading(parent, field(list, "name"));
+	if list_access("todos", id, user_id(), member_for("todo_lists", list), 3) {
+		link(top, "+ Add task", m_cat("/todos/new?todo_list_id=", m_int(id)), "button primary");
+	}
+	let filters = box(parent, "tabs");
+	let base = filtered_todo_url(id, "status");
+	todo_filter(filters, base, 0, "All tasks");
+	todo_filter(filters, base, 1, "Open");
+	todo_filter(filters, base, 2, "Done");
+	todo_filter(filters, base, 3, "Archived");
+	search_form(parent, "Search tasks", filtered_todo_url(id, "q"));
+	return todo_feed(box(parent, "card records"), list, select_rows("todos", 1), 0);
+}
+
+fn list_panel(parent, name, list, todos) {
+	let id = ident(list);
 	let items = item_table(name);
 	let card = node(parent, "section", "card list-card", 0);
-	let heading = card_heading(card, field(list, "name"), path);
-	if !preview {
-		let member = member_for(name, list);
-		if list_access(name, id, user_id(), member, 3) { quick_add(card, items, id); }
-		else if list_access(name, id, user_id(), member, 2) { note(card, "Check and uncheck items"); }
-		else { note(card, "View only"); }
+	let path = detail_route(name, id);
+	if !shopping(name) { path = list_items_url(name, id); }
+	card_heading(card, field(list, "name"), path);
+	let member = member_for(name, list);
+	if list_access(name, id, user_id(), member, 3) { quick_add(card, items, id); }
+	else if list_access(name, id, user_id(), member, 2) { note(card, "Check and uncheck items"); }
+	else { note(card, "View only"); }
+	if !shopping(name) {
+		todo_feed(card, list, todos, 1);
+		return card;
 	}
 	let rows = scan(items);
-	let total = 0;
 	let pending = 0;
 	let complete = 0;
 	let removed = 0;
-	let shown = 0;
-	let limit = 10;
-	if preview { limit = 5; }
 	let i = count(rows);
 	while i > 0 {
 		i = i - 1;
 		let raw = at(rows, i);
 		if word(raw, 1) == id {
-			total = total + 1;
-			if (shopping(name) && raw_field(items, raw, "removed_at")) || (!shopping(name) && raw_field(items, raw, "status") == 3) {
-				removed = removed + 1;
-			} else if (shopping(name) && raw_field(items, raw, "done")) || (!shopping(name) && raw_field(items, raw, "status") == 2) {
-				complete = complete + 1;
-			} else {
+			if raw_field(items, raw, "removed_at") { removed = removed + 1; }
+			else if raw_field(items, raw, "done") { complete = complete + 1; }
+			else {
 				pending = pending + 1;
-				if shown < limit {
-					list_item(card, items, record(items, raw));
-					shown = shown + 1;
-				}
+				if pending <= 10 { list_item(card, items, record(items, raw)); }
 			}
 		}
 	}
 	if !pending {
 		let text = "All caught up.";
-		if !total { text = "No items yet."; }
+		if !complete && !removed { text = "No items yet."; }
 		empty_state(card, text);
 	}
-	if pending > shown { link(card, m_cat("Show all ", m_int(pending)), m_cat(route(items), m_cat("?", m_cat(list_key(name), m_cat("=", m_int(id))))), "text-link"); }
-	if !preview {
-		let foot = box(card, "list-footer");
-		let dest = m_cat(route(items), m_cat("?", m_cat(list_key(name), m_cat("=", m_int(id)))));
-		let done_filter = "&status=2";
-		let archive_filter = "&status=3";
-		let done_text = " done";
-		let archive_text = " archived";
-		if shopping(name) { done_filter = "&done=true"; archive_filter = "&removed=true"; done_text = " bought"; archive_text = " removed"; }
-		link(foot, m_cat(m_int(complete), done_text), m_cat(dest, done_filter), "muted");
-		link(foot, m_cat(m_int(removed), archive_text), m_cat(dest, archive_filter), "muted");
-		let label = "Details";
-		if may_edit(name, list) { label = "Manage"; }
-		link(foot, label, path, "text-link");
-	}
+	if pending > 10 { link(card, m_cat("Show all ", m_int(pending)), list_items_url(name, id), "text-link"); }
+	list_footer(card, name, list, pending, complete, removed);
 	return card;
 }
 
@@ -126,6 +242,8 @@ fn lists_page(parent, name) {
 		submit(add, "+ List", "primary");
 	}
 	let rows = select_rows(name, 0);
+	let todos = 0;
+	if !shopping(name) { todos = select_rows("todos", 0); }
 	let grid = box(parent, "board");
 	let total = size_of(rows);
 	let page = page_number(total, 6);
@@ -137,7 +255,7 @@ fn lists_page(parent, name) {
 			let summary = box(grid, "card card-heading");
 			link(summary, word(raw, 1), detail_route(name, word(raw, 0)), "row-title");
 			toggle_action(summary, m_cat("/api", detail_route(name, word(raw, 0))), "hidden", "false", "Show list");
-		} else { list_panel(grid, name, record(name, raw), 0); }
+		} else { list_panel(grid, name, record(name, raw), todos); }
 		i = i + 1;
 	}
 	if !total {

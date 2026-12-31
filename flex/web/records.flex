@@ -129,6 +129,7 @@ fn related(parent, name, col, id) {
 	if writable && !m_eq(name, "time_entries") {
 		link(head, "+ Add", m_cat(path, m_cat("/new", filter)), "text-link");
 	}
+	if m_eq(name, "todos") { return todo_feed(card, get("todo_lists", id), select_rows(name, 0), 0); }
 	let rows = scan(name);
 	let n = count(rows);
 	let i = 0;
@@ -360,6 +361,9 @@ fn record_page(parent, name, part) {
 			}
 		}
 		return related_sections(parent, name, row);
+	}
+	if m_eq(name, "todos") && m_len(web_get("todo_list_id")) {
+		return todo_group_page(parent, m_number(web_get("todo_list_id")));
 	}
 	let top = heading(parent, text);
 	if can_add(name) { add_link(top, name); }

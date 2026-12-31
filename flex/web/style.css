@@ -170,6 +170,13 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .row-main { flex: 1; min-width: 0; display: grid; gap: .16rem }
 .row-title { font-weight: 630; line-height: 1.42; overflow-wrap: anywhere }
 .done .row-title { text-decoration: line-through; color: var(--quiet) }
+.list-card .todo-feed { max-height: clamp(14rem, 55dvh, 32rem); overflow-y: auto; scrollbar-width: thin }
+.todo-feed .list-item { padding-inline: .35rem }
+.todo-batch:first-child > .list-item:first-child { padding-top: .35rem }
+[data-todo-page] + .todo-batch > .list-item:first-child { padding-top: .89rem; border-top: 1px solid var(--line) }
+[data-todo-page] + .todo-batch > [data-continued] { display: none }
+.todo-section { margin: 0; padding: .6rem .35rem; font-size: .88rem; font-weight: 650; color: var(--quiet); background: var(--wash) }
+.todo-more { display: flex; justify-content: center; align-items: center; min-height: 2.8rem; border-top: 1px solid var(--line) }
 .quantity { font-size: .86rem; color: var(--quiet) }
 .list-footer { margin-top: auto; padding-top: .9rem; border-top: 1px solid var(--line) }
 .list-footer .text-link { margin-left: auto }

@@ -296,10 +296,12 @@ fn page_first(array, page, per_page) {
 	return item;
 }
 
-fn search_box(parent, placeholder) {
+fn search_box(parent, placeholder) { return search_form(parent, placeholder, web_path); }
+
+fn search_form(parent, placeholder, clear) {
 	let f = form(parent, "/filter", "GET", "search");
 	input(f, "q", "search", web_get("q"), placeholder);
 	submit(f, "Search", "quiet");
-	if m_len(web_get("q")) { link(f, "Clear", web_path, "muted"); }
+	if m_len(web_get("q")) { link(f, "Clear", clear, "muted"); }
 	return f;
 }
