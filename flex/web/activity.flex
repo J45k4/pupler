@@ -44,6 +44,7 @@ fn quick_add(parent, name, id) {
 	let el = required(input(f, main_field(name), "text", 0, hint));
 	attr(el, "autocomplete", "off");
 	attr(el, "data-clear", "");
+	if m_eq(name, "todos") { attr(el, "data-keep-focus", ""); }
 	if shopping(name) {
 		hidden(f, "done", "false");
 		let qty = input(f, "quantity", "text", "1", "Quantity");

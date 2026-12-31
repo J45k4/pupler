@@ -193,6 +193,8 @@
 				const drafts = new Map([...root().querySelectorAll("form[data-draft]")].map(f => [draftKey(f), f]))
 				const focused = document.activeElement
 				const cursor = focused?.selectionStart
+				// A cleared quick-add field still needs its own list's form after a refresh.
+				if (focused?.hasAttribute("data-keep-focus")) drafts.set(draftKey(focused.form), focused.form)
 				for (const f of incoming.querySelectorAll("form")) {
 					const draft = drafts.get(draftKey(f))
 					if (!draft) continue
@@ -383,6 +385,13 @@
 			return
 		}
 		if (form.hasAttribute("data-permissions")) fields.set("scope", fields.getAll("scope").join(" "))
+		const task = form.querySelector("[data-keep-focus]")
+		if (task) {
+			// Typing over the submitted title starts a new draft, even if the text is identical.
+			delete form.dataset.draft
+			task.focus({ preventScroll: true })
+			task.select()
+		}
 		form.dataset.busy = "true"
 		submitting++
 		try {
@@ -412,7 +421,7 @@
 			if (!response.ok) throw new Error(result.error ?? "Could not save.")
 			if (form.dataset.action === "/api/auth/logout") await window.puplerDevice?.deactivate()
 			if (form.dataset.next) { location.assign(form.dataset.next.replace("@id", result.id)); return }
-			delete form.dataset.draft
+			if (!task) delete form.dataset.draft
 			const invitation = form.dataset.action.endsWith("/invite") && result.url
 			if (result.key || invitation) {
 				const dialog = document.querySelector("#secret")
@@ -421,10 +430,13 @@
 				dialog.querySelector("code").textContent = result.key || result.url
 				dialog.showModal()
 			}
-			for (const el of form.querySelectorAll("[data-clear],input[type=password]")) el.value = ""
+			if (!form.dataset.draft) {
+				for (const el of form.querySelectorAll("[data-clear],input[type=password]")) el.value = ""
+			}
 			if (!check && !result.key && !invitation) notice("Saved")
 			pending = true
 		} catch (error) {
+			if (task) form.dataset.draft = "true"
 			if (check) check.checked = !check.checked
 			notice(error.message, true)
 		} finally {
