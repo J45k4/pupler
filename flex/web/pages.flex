@@ -184,10 +184,13 @@ fn page_html() {
 
 fn page_request(fd) {
 	if !viewer && !m_eq(web_path, "/login") && !starts(web_path, "/invite/") { return reply(fd, 302, "text/plain", "", "Location: /login\r\n"); }
-	if viewer && m_eq(web_path, "/login") { return reply(fd, 302, "text/plain", "", m_cat("Location: ", m_cat(login_destination(), "\r\n"))); }
+	if viewer && m_eq(web_path, "/login") {
+		let location = m_cat("Location: ", m_cat(login_destination(), "\r\n"));
+		return reply(fd, 302, "text/plain", "", m_cat(cookie_header, location));
+	}
 	let html = page_html();
 	if problem { return reply(fd, status, "text/plain; charset=utf-8", problem, ""); }
-	return reply(fd, 200, "text/html; charset=utf-8", html, "");
+	return reply(fd, 200, "text/html; charset=utf-8", html, cookie_header);
 }
 
 fn form_value(name, col, value) {

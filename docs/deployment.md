@@ -61,10 +61,12 @@ this option for the original service. A second deployment with these records cou
 accept the same credentials. Both modes exclude pending invitations, OAuth
 authorization requests and codes, and unfinished upload URLs.
 
-Keep the same `PUBLIC_ORIGIN` and `PUPLER_ENCRYPTION_KEY`. To keep v0.1.8
-browser sessions working, set `PUPLER_LEGACY_SESSION_COOKIE=1` on the server
-before startup. The server then reads and issues only `pupler_session` cookies.
-For the user service, put these settings in the private `~/.pupler/server.env`
+Keep the same `PUBLIC_ORIGIN` and `PUPLER_ENCRYPTION_KEY`. Pupler uses
+`pupler_session` for browser sessions, including those retained from v0.1.8.
+Browsers with a valid `pupler_flex_session` from v0.2.0 or v0.2.1 switch
+automatically without extending the session. No cookie setting is needed.
+
+For the user service, put the origin and key in the private `~/.pupler/server.env`
 or retain existing systemd drop-ins. The installer replaces the main unit.
 Enable scheduled imports with `PUPLER_FLEX_JOBS=1` if they were in use.
 

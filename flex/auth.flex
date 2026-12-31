@@ -5,7 +5,6 @@ import "policy.flex";
 
 global viewer = 0;
 global session = 0;
-global session_name = 0;
 global api_key = 0;
 global cookie_header = 0;
 global csrf_seed = 0;
@@ -32,8 +31,6 @@ fn password_matches(user, password) {
 
 fn init_auth() {
 	m_assert(auth_crypto_init(), "libsodium is required");
-	session_name = "pupler_flex_session";
-	if m_eq(h_getenv("PUPLER_LEGACY_SESSION_COOKIE"), "1") { session_name = "pupler_session"; }
 	csrf_seed = token();
 	dummy_hash = password_hash(token(), 8);
 	m_assert(dummy_hash, "Cannot initialize password hashing");
@@ -47,10 +44,45 @@ fn admin_session() { return auth_session(user_id(), session, api_key, 1, admin()
 fn missing() { return fail(404, "Resource not found."); }
 fn denied() { return fail(403, "Permission denied."); }
 
-fn session_cookie(value, age) {
+fn cookie_line(name, value, age) {
+	let header = m_cat("Set-Cookie: ", m_cat(name, m_cat("=", value)));
 	let attributes = "; Path=/; HttpOnly; SameSite=Strict; Max-Age=";
 	if starts(public_origin, "https://") { attributes = m_cat("; Secure", attributes); }
-	return m_cat(m_cat("Set-Cookie: ", m_cat(session_name, "=")), m_cat(value, m_cat(attributes, m_cat(age, "\r\n"))));
+	return m_cat(header, m_cat(attributes, m_cat(m_int(age), "\r\n")));
+}
+
+fn cookie_present(cookies, prefix) {
+	if !h_has(cookies, prefix) { return 0; }
+	let item = first(split(cookies, 59));
+	while item {
+		if starts(trim(j_value(item)), prefix) { return 1; }
+		item = next(item);
+	}
+	return 0;
+}
+
+fn session_cookie(value, age) {
+	let header = cookie_line("pupler_session", value, age);
+	if !age || cookie_present(web_cookie, "pupler_flex_session=") {
+		header = m_cat(header, cookie_line("pupler_flex_session", "", 0));
+	}
+	return header;
+}
+
+// auth_cookie returns "" for absent, empty and duplicate names. Only an
+// absent cookie may be ignored when the other name supplies a session.
+fn session_token(cookies, name) {
+	let value = auth_cookie(cookies, name);
+	if auth_token_valid(value) { return value; }
+	if cookie_present(cookies, m_cat(name, "=")) { return 0; }
+	return "";
+}
+
+fn live_session(value, now) {
+	if !m_len(value) { return 0; }
+	let row = find_text("user_sessions", "token_hash", digest(value));
+	if row && auth_live(now, timestamp(j_string(row, "expires_at"))) { return row; }
+	return 0;
 }
 
 fn project_fields(row, fields) {
@@ -81,20 +113,29 @@ fn authenticate(cookies, authorization) {
 	cookie_header = "";
 	csrf = csrf_seed;
 	let key = auth_bearer(authorization, "pupler_");
-	let value = auth_cookie(cookies, session_name);
-	let source = auth_source(authorization, key, auth_token_valid(value));
+	let value = session_token(cookies, "pupler_session");
+	let flex = session_token(cookies, "pupler_flex_session");
+	let source = auth_source(authorization, key, value && flex && (m_len(value) || m_len(flex)));
 	if source == 2 {
 		api_key = find_text("user_api_keys", "key_hash", digest(key));
 		if api_key && note_activity("user_api_keys", api_key, "last_used_at") { viewer = get("users", j_integer(api_key, "user_id")); }
 		return viewer;
 	}
 	if source != 1 { return 0; }
-	let row = find_text("user_sessions", "token_hash", digest(value));
-	if row && auth_live(wall_ms(), timestamp(j_string(row, "expires_at"))) {
-		if !note_activity("user_sessions", row, "last_seen_at") { return 0; }
-		session = row;
-		viewer = get("users", j_integer(row, "user_id"));
-		csrf = digest(m_cat(csrf_seed, value));
+	let now = wall_ms();
+	let row = live_session(value, now);
+	let previous = live_session(flex, now);
+	// Browsers that signed in again on v0.2.x can have both names. Never
+	// silently switch accounts, even if the cookie order changes.
+	if row && previous && j_integer(row, "user_id") != j_integer(previous, "user_id") { return 0; }
+	if !row { row = previous; value = flex; }
+	if !row || !note_activity("user_sessions", row, "last_seen_at") { return 0; }
+	session = row;
+	viewer = get("users", j_integer(row, "user_id"));
+	csrf = digest(m_cat(csrf_seed, value));
+	if viewer && m_len(flex) {
+		// Move the same token without renewing the server-side deadline.
+		cookie_header = session_cookie(value, (timestamp(j_string(row, "expires_at")) - now) / 1000);
 	}
 	return viewer;
 }
@@ -113,7 +154,7 @@ fn sign_in_using(user, passkey_id) {
 	put(row, "expires_at", j_text(expires));
 	put(row, "last_seen_at", j_text(now_iso()));
 	if !save("user_sessions", 0, row) { return 0; }
-	cookie_header = session_cookie(value, "2592000");
+	cookie_header = session_cookie(value, 2592000);
 	let result = j_object();
 	j_add(result, "user", public_user(user));
 	j_add(result, "expires_at", j_text(expires));
@@ -134,8 +175,14 @@ fn login(body) {
 }
 
 fn sign_out() {
-	if session { remove_row("user_sessions", raw_by_id("user_sessions", ident(session))); }
-	cookie_header = session_cookie("", "0");
+	if session {
+		remove_row("user_sessions", raw_by_id("user_sessions", ident(session)));
+		let previous = live_session(auth_cookie(web_cookie, "pupler_flex_session"), wall_ms());
+		if previous && j_integer(previous, "user_id") == user_id() {
+			remove_row("user_sessions", raw_by_id("user_sessions", ident(previous)));
+		}
+	}
+	cookie_header = session_cookie("", 0);
 	status = 204;
 	return nothing();
 }

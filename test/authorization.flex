@@ -64,7 +64,7 @@ fn check_routes(malformed) {
 			if malformed && (m_eq(verb, "POST") || m_eq(verb, "PUT") || m_eq(verb, "PATCH")) { body = raw("unparseable"); }
 			http(verb, j_value(path), body, anonymous(), 401);
 			http(verb, j_value(path), body, invalid, 401);
-			if !malformed { http(verb, j_value(path), 0, cookie_header("pupler_flex_session=invalid"), 401); }
+			if !malformed { http(verb, j_value(path), 0, cookie_header("pupler_session=invalid"), 401); }
 			method = j_next(method);
 		}
 		operation = 0;
@@ -113,6 +113,26 @@ fn check_ownership(headers, alice, bob, input, running, unassigned) {
 	http("DELETE", mine, 0, headers, 204);
 	return 1;
 }
+// The HTTP client exposes only the first Set-Cookie. Read the full header
+// block to check that the browser also gets a separate deletion cookie.
+fn session_headers(method_path, cookies) {
+	let fd = tcp_connect("127.0.0.1", port, 5000);
+	check(fd >= 0, "Could not connect for session header check");
+	let line = h_cat3(method_path, " HTTP/1.1\r\nHost: 127.0.0.1:", port);
+	let wire = h_cat3(line, "\r\nConnection: close\r\nContent-Length: 0\r\nCookie: ", m_cat(cookies, "\r\n\r\n"));
+	let deadline = net_now() + 5000;
+	check(tcp_write(fd, wire, m_len(wire), deadline), "Could not send session request");
+	let response = h_buffer();
+	let block = h_take(4096);
+	while !h_has(h_data(response), "\r\n\r\n") {
+		let n = tcp_read(fd, block, 4096, deadline);
+		check(n > 0 && h_size(response) < 65536, "Missing session response headers");
+		h_append(response, block, n);
+	}
+	tcp_close(fd);
+	return h_slice(h_data(response), h_find(h_data(response), "\r\n\r\n") + 2);
+}
+
 fn run_authorization() {
 	if begin_case("punisher / time ownership isolates cookies and API keys while preserving administrator access") {
 		seeded(0);
@@ -241,11 +261,63 @@ fn run_authorization() {
 		setup();
 		session_check(h_cat3("other=1; ", cookie, "; another=2"), 200);
 		session_check(h_cat3(cookie, "; ", cookie), 401);
-		session_check(m_cat(cookie, "; pupler_flex_session="), 401);
-		session_check(m_cat("pupler_flex_session=wrong; ", cookie), 401);
+		session_check(m_cat(cookie, "; pupler_session="), 401);
+		session_check(m_cat("pupler_session=wrong; ", cookie), 401);
 		http("GET", "/api/auth/session", 0, merge(cookie_header(cookie), bearer("invalid")), 401);
 		http("GET", "/api/auth/session", 0, add(cookie_header(cookie), "Authorization", j_text("Basic abcd")), 401);
 		session_check(cookie, 200);
+		finish_case();
+	}
+	if begin_case("native / Flexscript session cookies migrate in place and logout clears both names") {
+		setup_with(obj("PUBLIC_ORIGIN", j_text("https://pupler.example.test")));
+		let flex = h_replace(cookie, "pupler_session=", "pupler_flex_session=");
+		let migrated = request("GET", "/api/auth/session", 0, cookie_header(flex));
+		expect(require_status(migrated, 200), "user.id", j_number(1));
+		str_eq(session_of(migrated), cookie);
+		let headers = session_headers("GET /api/auth/session", flex);
+		let attributes = "; Secure; Path=/; HttpOnly; SameSite=Strict; Max-Age=";
+		let clear = h_cat3("\r\nSet-Cookie: pupler_flex_session=", attributes, "0\r\n");
+		check(h_has(headers, h_cat3("\r\nSet-Cookie: ", cookie, attributes)), "Missing secure migrated cookie");
+		check(h_has(headers, clear), "Flexscript cookie not retired");
+		let current = request("GET", "/api/auth/session", 0, cookie_header(cookie));
+		require_status(current, 200);
+		str_eq(session_of(current), "");
+		let logout = session_headers("POST /api/auth/logout", flex);
+		check(h_has(logout, h_cat3("\r\nSet-Cookie: pupler_session=", attributes, "0\r\n")), "Session cookie not cleared");
+		check(h_has(logout, clear), "Flexscript cookie not cleared on logout");
+		session_check(cookie, 401);
+		session_check(flex, 401);
+		finish_case();
+	}
+	if begin_case("native / mixed session cookies reject ambiguous accounts and preserve bearer precedence") {
+		setup();
+		let flex = h_replace(login("test", "A test password!"), "pupler_session=", "pupler_flex_session=");
+		let other = other_member();
+		session_check(h_cat3(flex, "; ", other), 401);
+		session_check(h_cat3(other, "; ", flex), 401);
+		let stale = login("other", "A test password!");
+		http("POST", "/api/auth/logout", 0, cookie_header(stale), 204);
+		let recovered = request("GET", "/api/auth/session", 0, cookie_header(h_cat3(stale, "; ", flex)));
+		expect(require_status(recovered, 200), "user.id", j_number(1));
+		str_eq(session_of(recovered), h_replace(flex, "pupler_flex_session=", "pupler_session="));
+		session_check(h_cat3(flex, "; ", flex), 401);
+		session_check(h_cat3(cookie, "; pupler_flex_session=; ", flex), 401);
+		session_check(h_cat3(flex, "; pupler_session=wrong; ", cookie), 401);
+		session_check(h_cat3("other_pupler_session=ignored; ", flex, "; name=pupler_session=ignored"), 200);
+		http("GET", "/api/auth/session", 0, merge(cookie_header(flex), bearer("invalid")), 401);
+		let key = create("/api/auth/api-keys", obj("name", j_text("CLI")));
+		let mixed = merge(cookie_header(h_cat3(other, "; ", flex)), bearer(text_at(key, "key")));
+		let api_session = request("GET", "/api/auth/session", 0, mixed);
+		expect(require_status(api_session, 200), "user.id", j_number(1));
+		str_eq(session_of(api_session), "");
+		let both = cookie_header(h_cat3(flex, "; ", cookie));
+		let selected = request("GET", "/api/auth/session", 0, both);
+		require_status(selected, 200);
+		str_eq(session_of(selected), cookie);
+		http("POST", "/api/auth/logout", 0, both, 204);
+		session_check(cookie, 401);
+		session_check(flex, 401);
+		session_check(other, 200);
 		finish_case();
 	}
 	if begin_case("native / registered routes enforce the current role and credential before decoding a body") {

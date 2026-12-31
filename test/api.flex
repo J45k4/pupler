@@ -72,7 +72,7 @@ fn run_api() {
 		);
 		require_status(login_response, 200);
 		let set_cookie = j_text(header_of(login_response, "set-cookie"));
-		contains_value(set_cookie, j_text("pupler_flex_session="), 1);
+		contains_value(set_cookie, j_text("pupler_session="), 1);
 		contains_value(set_cookie, j_text("HttpOnly"), 1);
 		contains_value(set_cookie, j_text("SameSite=Strict"), 1);
 		let login_body = response_body(login_response);
@@ -848,7 +848,7 @@ fn run_api() {
 		http("PATCH", list_path, obj("name", j_text("Changed")), bob_auth, 403);
 		expect(list, "hidden", j_boolean(0));
 		http("PATCH", list_path, obj("hidden", j_boolean(1)), carol_auth, 404);
-		http("PATCH", list_path, obj("hidden", j_boolean(1)), cookie_header("pupler_flex_session=invalid"), 401);
+		http("PATCH", list_path, obj("hidden", j_boolean(1)), cookie_header("pupler_session=invalid"), 401);
 		let hidden = j_first(json("[\"true\",1,null]"));
 		while hidden {
 			http("PATCH", list_path, obj("hidden", hidden), bob_auth, 400);
@@ -901,8 +901,8 @@ fn run_api() {
 		http("GET", removable_path, 0, bob_auth, 404);
 		http("GET", path_id("/api/shopping-list-items", removable_item), 0, alice_auth, 404);
 		http("GET", list_path, 0, alice_auth, 200);
-		http("GET", list_path, 0, cookie_header("pupler_flex_session=invalid"), 401);
-		http("GET", "/api/shopping-list-items", 0, cookie_header("pupler_flex_session=invalid"), 401);
+		http("GET", list_path, 0, cookie_header("pupler_session=invalid"), 401);
+		http("GET", "/api/shopping-list-items", 0, cookie_header("pupler_session=invalid"), 401);
 		finish_case();
 	}
 	if begin_case("api / keeps todo cards private and enforces sharing roles and personal visibility") {
@@ -956,7 +956,7 @@ fn run_api() {
 		http("PATCH", list_path, obj("name", j_text("Changed")), bob_auth, 403);
 		expect(list, "hidden", j_boolean(0));
 		http("PATCH", list_path, obj("hidden", j_boolean(1)), carol_auth, 404);
-		http("PATCH", list_path, obj("hidden", j_boolean(1)), cookie_header("pupler_flex_session=invalid"), 401);
+		http("PATCH", list_path, obj("hidden", j_boolean(1)), cookie_header("pupler_session=invalid"), 401);
 		let hidden = j_first(json("[\"true\",1,null]"));
 		while hidden {
 			http("PATCH", list_path, obj("hidden", hidden), bob_auth, 400);
@@ -1021,8 +1021,8 @@ fn run_api() {
 		http("GET", removable_path, 0, bob_auth, 404);
 		http("GET", path_id("/api/todos", removable_item), 0, alice_auth, 404);
 		http("GET", list_path, 0, alice_auth, 200);
-		http("GET", list_path, 0, cookie_header("pupler_flex_session=invalid"), 401);
-		http("GET", "/api/todos", 0, cookie_header("pupler_flex_session=invalid"), 401);
+		http("GET", list_path, 0, cookie_header("pupler_session=invalid"), 401);
+		http("GET", "/api/todos", 0, cookie_header("pupler_session=invalid"), 401);
 		finish_case();
 	}
 	if begin_case("api / creates shoppinglist items with ingredient and product links") {

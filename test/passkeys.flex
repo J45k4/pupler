@@ -276,7 +276,7 @@ fn run_passkeys() {
 		let path = temp("pupler.flexdb");
 		success(convert(sqlite_file(), path, 0));
 		launch(path, obj("PUBLIC_ORIGIN", j_text(site)), 0);
-		session_check(m_cat("pupler_flex_session=", secret), 401);
+		session_check(m_cat("pupler_session=", secret), 401);
 		api("GET", m_cat("/api/auth/invites/", secret), 0, 404);
 		http("GET", "/api/auth/session", 0, bearer(token), 401);
 		key_login(key, 1, 401);

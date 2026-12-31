@@ -424,8 +424,12 @@ fn oauth_request(fd) {
 		j_add(out, "error_description", j_text(problem));
 		return json_reply(fd, status, out, "");
 	}
-	if oauth_location { return reply(fd, 303, "text/plain", "", m_cat("Location: ", m_cat(oauth_location, "\r\n"))); }
-	if oauth_consent { return reply(fd, 200, "text/html; charset=utf-8", result, ""); }
+	if oauth_location {
+		let location = m_cat("Location: ", m_cat(oauth_location, "\r\n"));
+		return reply(fd, 303, "text/plain", "", m_cat(cookie_header, location));
+	}
+	if oauth_consent { return reply(fd, 200, "text/html; charset=utf-8", result, cookie_header); }
+	if m_eq(web_path, "/oauth/authorize") { return json_reply(fd, status, result, cookie_header); }
 	return json_reply(fd, status, result, "");
 }
 

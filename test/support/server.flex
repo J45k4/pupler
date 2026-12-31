@@ -70,7 +70,7 @@ fn setup_with(vars) {
 	let reply = request("POST", "/api/auth/setup", credentials(), 0);
 	expect(require_status(reply, 201), "user.is_admin", j_boolean(1));
 	cookie = session_of(reply);
-	check(h_starts(cookie, "pupler_flex_session="), "Setup did not set a session");
+	check(h_starts(cookie, "pupler_session="), "Setup did not set a session");
 	return cookie;
 }
 fn setup() { return setup_with(0); }
@@ -78,7 +78,7 @@ fn login(user, password) {
 	let reply = request("POST", "/api/auth/login", pair("username", j_text(user), "password", j_text(password)), anonymous());
 	require_status(reply, 200);
 	let session = session_of(reply);
-	check(h_starts(session, "pupler_flex_session="), "Login did not set a session");
+	check(h_starts(session, "pupler_session="), "Login did not set a session");
 	return session;
 }
 fn other_member() {

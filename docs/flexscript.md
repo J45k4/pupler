@@ -158,6 +158,13 @@ For a cutover at the original origin, see
 [retaining credentials on the same service](deployment.md#retain-credentials-on-the-same-service).
 The importer also recognizes SQLite UTC timestamps in `YYYY-MM-DD HH:MM:SS` format.
 
+Browser sessions use `pupler_session`. When a browser presents a valid
+`pupler_flex_session`, Pupler moves the token to `pupler_session` with its
+remaining lifetime and clears the old name. If both sessions belong to
+the same account, `pupler_session` takes precedence. If they belong to
+different accounts, sign in again to select the account. Signing out clears
+both names. The former `PUPLER_LEGACY_SESSION_COOKIE` setting can be removed.
+
 ### Back up and restore FlexDB
 
 Stop the native process first. The backup command takes a shared lock, copies
@@ -354,7 +361,6 @@ rejects the obsolete `DB_PATH` option. Use `DATA_PATH` to set its data directory
 | `PORT` | HTTP port. Defaults to 5995. |
 | `BIND_ADDRESS` | IPv4 listener address. Defaults to loopback. |
 | `PUPLER_VERSION` | Version string set by the packaged launcher and container. |
-| `PUPLER_LEGACY_SESSION_COOKIE` | Set to `1` to use the v0.1.8 cookie name `pupler_session`. The default is `pupler_flex_session`. |
 | `PUBLIC_ORIGIN` | Stable HTTPS origin for a reverse proxy, OAuth URLs, invitations, Secure cookies and passkeys. HTTP is accepted only on loopback. |
 | `TRUSTED_PROXY_IPS` | Comma-separated proxy IP addresses trusted for forwarded client IPs in rate limits. Leave unset for direct access. |
 | `TZ` | Server default time zone. Browsers supply their own zone for local report periods. |

@@ -131,8 +131,9 @@ fn run_migration() {
 		let secret = enc_base64url(random_bytes(32), 32);
 		let token = m_cat("pupler_", secret);
 		let refresh = m_cat("prfr_", enc_base64url(random_bytes(32), 32));
+		let expires = dt_wall_ms() + 600000;
 		sql(h_cat3("INSERT INTO user_sessions(user_id,token_hash,expires_at,created_at) VALUES (1,'",
-			h_sha_bytes(secret, m_len(secret)), "','2099-01-01T00:00:00Z','2026-01-01 00:00:00')"));
+			h_sha_bytes(secret, m_len(secret)), h_cat3("','", dt_iso(expires), "','2026-01-01 00:00:00')")));
 		sql(h_cat3("INSERT INTO user_api_keys(user_id,name,key_hash,prefix,created_at) VALUES (1,'legacy','",
 			h_sha_bytes(token, m_len(token)), "','pupler_','2026-01-01T00:00:00Z')"));
 		sql("INSERT INTO oauth_clients VALUES ('client','Client','[]','2026-01-01T00:00:00Z')");
@@ -140,13 +141,15 @@ fn run_migration() {
 		sql(h_cat3("INSERT INTO oauth_tokens VALUES ('", h_sha_bytes(refresh, m_len(refresh)),
 			"','grant','refresh','2099-01-01T00:00:00Z',NULL)"));
 		close_sql();
-		let settings = pair("PUBLIC_ORIGIN", j_text("https://pupler.example.test"), "PUPLER_LEGACY_SESSION_COOKIE", j_text("1"));
+		let settings = obj("PUBLIC_ORIGIN", j_text("https://pupler.example.test"));
 		let fields = pair("grant_type", j_text("refresh_token"), "client_id", j_text("client"));
 		add(fields, "refresh_token", j_text(refresh));
 		let old = m_cat("pupler_session=", secret);
+		let flex = m_cat("pupler_flex_session=", secret);
 		check_import(0, 0);
 		launch(imported_file(), settings, 0);
 		session_check(old, 401);
+		session_check(flex, 401);
 		http("GET", "/api/auth/session", 0, bearer(token), 401);
 		require_status(form("/oauth/token", fields, 0), 400);
 		stop_server();
@@ -154,7 +157,15 @@ fn run_migration() {
 		success(run_test(h_args(importer_exe(), "--same-instance", sqlite_file(), target, 0, 0), "", 0));
 		launch(target, settings, 0);
 		session_check(old, 200);
-		session_check(m_cat("pupler_flex_session=", secret), 401);
+		let before = dt_wall_ms();
+		let moved = request("GET", "/api/auth/session", 0, cookie_header(flex));
+		require_status(moved, 200);
+		str_eq(session_of(moved), old);
+		let header = header_of(moved, "set-cookie");
+		let start = h_find(header, "Max-Age=");
+		check(start >= 0, "Migrated session lacks a lifetime");
+		let age = m_number(header + start + m_len("Max-Age="));
+		check(age >= (expires - dt_wall_ms()) / 1000 && age <= (expires - before) / 1000, "Session lifetime changed");
 		http("GET", "/api/auth/session", 0, bearer(token), 200);
 		require_status(form("/oauth/token", fields, 0), 200);
 		require_status(form("/oauth/token", fields, 0), 400);
