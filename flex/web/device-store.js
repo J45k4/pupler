@@ -1,5 +1,5 @@
-import { createSyncStore } from "../../flexscript/libs/monolith/sync-store.js"
-import { deviceModel } from "./device-model.js"
+import { createSyncStore, syncTransport } from "../../flexscript/libs/monolith/sync-store.js"
+import { accessUpdate, deviceModel } from "./device-model.js"
 
 // Keep explicitly opened history outside the standard device window.
 function snapshotPath(snapshot) {
@@ -13,9 +13,24 @@ function snapshotPath(snapshot) {
 	return query.size ? "snapshot?" + query : "snapshot"
 }
 
-export const { start, activeAccount, deactivate, readState, refreshSnapshot, sync, save, retry, discard } = createSyncStore({
+const request = syncTransport()
+const store = createSyncStore({
 	name: "pupler-flex",
 	model: deviceModel,
+	request,
 	snapshotPath,
 	onSynced: () => window.dispatchEvent(new Event("pupler-synced")),
 })
+
+export const { start, activeAccount, deactivate, readState, sync, save, retry, discard } = store
+
+export async function refreshSnapshot(expectedAccess) {
+	if (!navigator.onLine) return
+	const before = await readState()
+	if (!before?.queue.length) return store.refreshSnapshot()
+	if (expectedAccess && before.snapshot.access_revision === expectedAccess) return
+	const snapshot = await request(snapshotPath(before.snapshot))
+	if (snapshot.account === before.snapshot.account && snapshot.access_revision !== before.snapshot.access_revision) {
+		await save(accessUpdate, null, { snapshot, revision: before.revision })
+	}
+}

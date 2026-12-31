@@ -32,9 +32,11 @@ fn receipt_result(id) {
 	while i < count(rows) && !problem {
 		let raw = at(rows, i);
 		if word(raw, 1) == id {
-			let line = record("receipt_items", raw);
-			let product = get("products", word(raw, 2));
-			j_add(line, "product", project_fields(product, "id name category barcode"));
+			let line = exposed("receipt_items", record("receipt_items", raw));
+			if mcp_can("products:read") {
+				let product = get("products", word(raw, 2));
+				j_add(line, "product", project_fields(product, "id name category barcode"));
+			}
 			j_add(lines, 0, line);
 			if !word(raw, 5) && !word(raw, 6) { complete = 0; }
 			else {
@@ -102,7 +104,13 @@ fn import_receipt(tool, args) {
 		let raw = at(rows, i);
 		if m_eq(word(raw, 0), grant) && m_eq(word(raw, 1), key) {
 			if !m_eq(word(raw, 2), hash) { return fail(409, "Idempotency key already used with different input."); }
-			return j_parse(word(raw, 3));
+			let saved = j_parse(word(raw, 3));
+			let line = first(j_get(saved, "receipt_items"));
+			while line {
+				redact_links(line);
+				line = next(line);
+			}
+			return saved;
 		}
 		i = i + 1;
 	}

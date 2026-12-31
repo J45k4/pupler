@@ -42,7 +42,7 @@ fn settings_page(parent) {
 			let used = field(row, "last_used_at");
 			if m_len(used) { moment(node(heading, "span", "muted", "Last used "), used, "instant"); }
 			else { node(heading, "span", "muted", "Never used"); }
-			let enabled = effective_scopes(field(row, "scope"), admin());
+			let enabled = account_scopes(viewer, field(row, "scope"));
 			note(info, enabled);
 			let revoked = field(row, "revoked_at");
 			if m_len(revoked) {
@@ -55,7 +55,7 @@ fn settings_page(parent) {
 				node(details, "summary", 0, "Edit permissions");
 				let permissions = form(details, path, "PATCH", "stack");
 				attr(permissions, "data-permissions", "");
-				scope_choices(permissions, effective_scopes(oauth_scopes(), admin()), enabled);
+				scope_choices(permissions, account_scopes(viewer, oauth_scopes()), enabled);
 				submit(permissions, "Save permissions", "primary");
 				action(line, path, "DELETE", "Revoke", "danger");
 			}
@@ -110,6 +110,12 @@ fn settings_page(parent) {
 
 fn render_page(main) {
 	if m_eq(web_path, "/") { return overview(main); }
+	if (m_eq(web_path, "/time") || starts(web_path, "/time/")) && !can("time:read") { return denied(); }
+	if starts(web_path, "/spending") && !api_visible("GET", "/api/spending") { return denied(); }
+	if starts(web_path, "/inventory") && !can("inventory:read") { return denied(); }
+	if m_eq(web_path, "/products/stats") && !api_visible("GET", "/api/product-stats") { return denied(); }
+	if m_eq(web_path, "/shoppinglist") && !can("shopping_lists:read") { return denied(); }
+	if m_eq(web_path, "/todos") && !can("todos:read") { return denied(); }
 	if m_eq(web_path, "/time") { return timer_page(main); }
 	if contains_word("/time/overview /time/weekly /time/monthly", web_path) { return time_page_report(main); }
 	if contains_word("/spending /spending/overview /spending/monthly /spending/items", web_path) { return expenses_page(main); }
@@ -152,7 +158,10 @@ fn page_html() {
 	let root = ui_node("div", "pupler", 0);
 	attr(root, "data-revision", m_int(web_revision));
 	attr(root, "data-user", m_int(user_id()));
-	if viewer { attr(root, "data-account", device_key()); }
+	if viewer {
+		attr(root, "data-account", device_key());
+		attr(root, "data-access", access_revision());
+	}
 	if starts(web_path, "/invite/") { invite_page(root); }
 	else if !viewer { auth_page(root); }
 	else {
@@ -235,11 +244,18 @@ fn form_action() {
 	let name = j_string(routes, j_value(section));
 	if m_eq(j_value(section), "time-quick-actions") { name = "time_entries"; }
 	let body = j_object();
+	let users = m_eq(name, "users");
+	if users { form_access(body); }
 	let i = 0;
 	while i < web_field_count {
 		let col = web_field_name(i);
 		let value = web_field_value(i);
-		if !contains_word("action token id _method _lookup", col) && !(m_eq(col, "api_key") && !m_len(value)) && !(m_eq(col, "password") && !m_len(value) && m_eq(name, "users")) {
+		if users && m_eq(col, "shared_lists") {
+			let shares = j_parse(value);
+			if j_kind(shares) != 3 { return field_error(col); }
+			j_add(body, col, shares);
+		}
+		else if !(users && (m_eq(col, "access_mode") || starts(col, "permission_"))) && !contains_word("action token id _method _lookup", col) && !(m_eq(col, "api_key") && !m_len(value)) && !(m_eq(col, "password") && !m_len(value) && m_eq(name, "users")) {
 			let v = form_value(name, col, value);
 			if !v { return 0; }
 			j_add(body, col, v);
@@ -247,13 +263,17 @@ fn form_action() {
 		i = i + 1;
 	}
 	web_field_clear();
+	if problem { return 0; }
 	return api(method, path, body);
 }
 
 fn scope_label(scope) {
 	if m_eq(scope, "receipts:read") { return "View receipts, lines and images"; }
 	if m_eq(scope, "receipts:write") { return "Create, edit and delete receipts, lines and images"; }
-	if m_eq(scope, "products:read") { return "Search products and receipt groups"; }
+	if m_eq(scope, "products:read") {
+		if !can("receipts:read") { return "Search products"; }
+		return "Search products and receipt groups";
+	}
 	if m_eq(scope, "products:write") { return "Create products"; }
 	if m_eq(scope, "inventory:read") { return "View inventory items and containers"; }
 	if m_eq(scope, "inventory:write") { return "Manage inventory items and containers"; }

@@ -2,7 +2,9 @@ import "inventory.flex";
 
 fn section_tabs(parent, name) {
 	if contains_word("products ingredients product_links product_stats", name) {
-		return tabs(parent, "/products|Products|/ingredients|Ingredients|/product-links|Links|/products/stats|Statistics");
+		let paths = "/products|Products|/ingredients|Ingredients|/product-links|Links";
+		if api_visible("GET", "/api/product-stats") { paths = m_cat(paths, "|/products/stats|Statistics"); }
+		return tabs(parent, paths);
 	}
 	if contains_word("inventory_items inventory_containers expirations", name) {
 		return tabs(parent, "/inventory|Tree|/inventory-items|Items|/inventory-containers|Containers|/inventory/expirations|Expirations");
@@ -17,7 +19,7 @@ fn section_tabs(parent, name) {
 	if contains_word("external_integrations import_schedules jobs", name) {
 		return tabs(parent, "/integrations|Integrations|/import-schedules|Schedules|/jobs|Jobs");
 	}
-	if contains_word("clients projects", name) { return tabs(parent, "/projects|Projects|/clients|Clients"); }
+	if contains_word("clients projects", name) && can("clients:read") && can("projects:read") { return tabs(parent, "/projects|Projects|/clients|Clients"); }
 	if contains_word("time_entries", name) { return tabs(parent, "/time|Timer|/time-entries|History|/time/overview|Reports"); }
 	if is_list_item(name) || is_list(name) {
 		if shopping(name) { return tabs(parent, "/shoppinglist|Board|/shopping-list-items|Items|/shopping-lists|Lists"); }
@@ -38,7 +40,7 @@ fn row_summary(name, row) {
 	if m_eq(name, "ingredients") { return field(row, "default_unit"); }
 	if m_eq(name, "product_links") { return field(row, "url"); }
 	if m_eq(name, "users") { return field(row, "username"); }
-	if m_eq(name, "projects") { return field(get("clients", j_integer(row, "client_id")), "name"); }
+	if m_eq(name, "projects") && can("clients:read") { return field(get("clients", j_integer(row, "client_id")), "name"); }
 	if m_eq(name, "inventory_items") { return field(get("inventory_containers", j_integer(row, "container_id")), "name"); }
 	if m_eq(name, "receipts") { return field(get("groups", j_integer(row, "group_id")), "name"); }
 	if m_eq(name, "recipes") { return field(row, "description"); }
@@ -73,7 +75,7 @@ fn record_line(parent, name, row) {
 		node(line, "strong", "number", receipt_amount(row));
 	}
 	if m_eq(name, "receipt_items") && m_len(field(row, "line_total")) { node(line, "strong", "number", cents_text(scaled(field(row, "line_total"), 2))); }
-	if m_eq(name, "users") && truth(row, "is_admin") { node(line, "span", "pill", "Admin"); }
+	if m_eq(name, "users") { node(line, "span", "pill", profile_label(field(user_access_details(row), "access_profile"))); }
 	if m_eq(name, "meal_plan_items") { moment(line, field(row, "planned_date"), "day"); }
 	if m_eq(name, "jobs") { moment(line, field(row, "created_at"), "datetime"); }
 	if m_eq(name, "recipes") && j_integer(row, "servings") { node(line, "small", "muted", m_cat(field(row, "servings"), " servings")); }
@@ -97,6 +99,7 @@ fn map_card(parent, track) {
 		if m_eq(web_get("kind"), "places") { api = m_cat(api, "&kind=places"); }
 		if m_eq(web_get("kind"), "tracks") { api = m_cat(api, "&kind=tracks"); }
 	}
+	if !can("locations:write") { add = ""; }
 	attr(canvas, "data-map", api);
 	attr(canvas, "data-add", add);
 	attr(node(top, "button", "quiet small", "Fit"), "data-map-action", "fit");
@@ -104,7 +107,9 @@ fn map_card(parent, track) {
 	attr(node(top, "button", "quiet small", "+"), "data-map-action", "in");
 	let controls = box(card, "actions");
 	attr(node(controls, "button", "quiet small", "Show street map"), "data-map-action", "tiles");
-	attr(node(controls, "span", "muted", "Select a point or click the map to add a place."), "data-map-note", "");
+	let hint = "Select a point to view its details.";
+	if m_len(add) { hint = "Select a point or click the map to add a place."; }
+	attr(node(controls, "span", "muted", hint), "data-map-note", "");
 	let attribution = link(controls, "© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright", "muted");
 	attr(attribution, "rel", "noopener noreferrer");
 	attr(attribution, "target", "_blank");
@@ -113,11 +118,15 @@ fn map_card(parent, track) {
 }
 
 fn related(parent, name, col, id) {
+	if !resource_allowed(name, 0) { return 0; }
 	let card = box(parent, "card");
 	let path = route(name);
 	let filter = m_cat("?", m_cat(col, m_cat("=", m_int(id))));
 	let head = card_heading(card, resource_info(name, "title"), m_cat(path, filter));
-	if !m_eq(name, "jobs") && !m_eq(name, "time_entries") {
+	let writable = can_add(name);
+	if is_list_item(name) { writable = list_access(name, id, user_id(), member_raw(name, id, user_id()), 3); }
+	if m_eq(name, "location_points") { writable = may_edit("tracks", get("tracks", id)); }
+	if writable && !m_eq(name, "time_entries") {
 		link(head, "+ Add", m_cat(path, m_cat("/new", filter)), "text-link");
 	}
 	let rows = scan(name);
@@ -201,7 +210,11 @@ fn passkey_card(parent, id, own) {
 		path = "/api/auth/passkeys";
 		if fido { attr(node(top, "button", "quiet small", "Add passkey"), "data-passkey", "add"); }
 	} else {
-		if fido { action(top, m_cat(path, "/invite"), "POST", "Create invite", "quiet small"); }
+		if fido && id != user_id() {
+			let invite = form(card, m_cat(path, "/invite"), "POST", "stack");
+			share_choices(invite, id);
+			submit(invite, "Create invite", "quiet small");
+		}
 		path = m_cat(path, "/passkeys");
 	}
 	let keys = manage_passkeys(id, 0, "GET", 0);
@@ -257,6 +270,17 @@ fn related_sections(parent, name, row) {
 }
 
 fn can_add(name) {
+	if m_eq(name, "receipt_items") && !can("products:read") { return 0; }
+	if is_list_item(name) {
+		let rows = scan(member_table(name));
+		let i = 0;
+		while i < count(rows) {
+			let member = at(rows, i);
+			if list_access(name, word(member, 0), user_id(), member, 3) { return 1; }
+			i = i + 1;
+		}
+		return 0;
+	}
 	if m_eq(name, "external_integrations") { return api_visible("POST", "/api/external-integrations/clockify"); }
 	return api_visible("POST", m_cat("/api", route(name)));
 }
@@ -278,7 +302,7 @@ fn record_actions(parent, name, row) {
 		if m_len(field(row, "consumed_at")) { toggle_action(controls, path, "consumed_at", "", "Restore"); }
 		else { toggle_action(controls, path, "consumed_at", now_iso(), "Mark consumed"); }
 	}
-	if m_eq(name, "projects") && count(scan(name)) > 1 {
+	if m_eq(name, "projects") && can("time:write") && count(scan(name)) > 1 {
 		let merge = form(controls, m_cat(path, "/merge"), "POST", "inline");
 		attr(merge, "data-confirm", "Move all time entries here and archive the source project?");
 		let sel = ref_select(merge, "project_id", "", 1);
@@ -377,7 +401,7 @@ fn overview_list(parent, name) {
 	while i < count(lists) && !editable {
 		let id = word(at(lists, i), 0);
 		let member = member_raw(name, id, user_id());
-		if list_access(name, id, user_id(), member, 1) && !word(member, 3) { editable = id; }
+		if list_access(name, id, user_id(), member, 3) && !word(member, 3) { editable = id; }
 		i = i + 1;
 	}
 	let items = item_table(name);
@@ -392,7 +416,7 @@ fn overview_list(parent, name) {
 		i = i - 1;
 		let raw = at(rows, i);
 		let member = member_raw(name, word(raw, 1), user_id());
-		if list_access(name, word(raw, 1), user_id(), member, 0) && !word(member, 3) {
+		if list_access(name, word(raw, 1), user_id(), member, 1) && !word(member, 3) {
 			let pending = raw_field(items, raw, "status") == 1;
 			if shopping(name) { pending = !raw_field(items, raw, "done") && !raw_field(items, raw, "removed_at"); }
 			if pending { list_item(card, items, record(items, raw)); shown = shown + 1; }
@@ -410,9 +434,19 @@ fn overview(parent) {
 	let head = heading(parent, "Overview");
 	moment(head, now_iso(), "date");
 	let board = box(parent, "board");
-	timer_panel(board);
-	overview_list(board, "shoppinglists");
-	overview_list(board, "todo_lists");
+	if can("time:read") { timer_panel(board); }
+	if can("shopping_lists:read") { overview_list(board, "shoppinglists"); }
+	if can("todos:read") { overview_list(board, "todo_lists"); }
+	if !can("receipts:read") {
+		if !(can("time:read") || can("shopping_lists:read") || can("todos:read")) {
+			let intro = box(board, "card");
+			title(intro, field(viewer, "name"));
+			if actor_access { note(intro, "Choose an area from the menu to get started."); }
+			else { note(intro, "Ask an administrator for access to an area."); }
+			link(intro, "Account settings", "/settings", "text-link");
+		}
+		return board;
+	}
 	let card = node(board, "section", "card", 0);
 	card_heading(card, "Recent receipts", "/receipts");
 	let rows = select_rows("receipts", 0);
@@ -422,6 +456,6 @@ fn overview(parent) {
 		i = i + 1;
 	}
 	if !i { empty_state(card, "No purchases recorded."); }
-	link(card, "+ Add receipt", "/receipts/new", "text-link");
+	if can("receipts:write") { link(card, "+ Add receipt", "/receipts/new", "text-link"); }
 	return board;
 }

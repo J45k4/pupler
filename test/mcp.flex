@@ -156,11 +156,11 @@ fn run_mcp() {
 		expect(mcp_with("get_account", 0, grant), "user.username", j_text("test"));
 		expect(mcp_with("list_shopping_lists", 0, grant), "shopping_lists", j_array());
 		let created = mcp_with("create_shopping_list", obj("name", j_text("Groceries")), grant);
-		expect(created, "role", j_text("editor"));
+		expect(created, "role", j_text("manager"));
 		let list_id = j_get(created, "id");
 		matches(
 			mcp_with("list_shopping_lists", obj("limit", j_number(1)), grant), "shopping_lists",
-			one(add(json("{\"name\":\"Groceries\",\"role\":\"editor\"}"), "id", list_id))
+			one(add(json("{\"name\":\"Groceries\",\"role\":\"manager\"}"), "id", list_id))
 		);
 		count_is(j_get(mcp_with("get_shopping_list", obj("list_id", list_id), grant), "members"), 1);
 		let ids = j_array();
@@ -403,7 +403,7 @@ fn run_mcp() {
 		require_status(tool(access(read_only), "create_shopping_list", obj("name", j_text("No"))), 403);
 		has(
 			mcp_with("get_shopping_list", obj("list_id", list_id), access(owner)),
-			json("{\"name\":\"Shared\",\"members\":[{\"role\":\"editor\"},{\"role\":\"viewer\"}]}")
+			json("{\"name\":\"Shared\",\"members\":[{\"role\":\"manager\"},{\"role\":\"viewer\"}]}")
 		);
 		has(
 			mcp_with("get_shopping_list_item", obj("item_id", item_id), access(owner)),
@@ -479,7 +479,7 @@ fn run_mcp() {
 		rejected_result(grant, "remove_shopping_list_member", pair("list_id", list_id, "user_id", j_number(999999)));
 		matches(
 			mcp_with("list_shopping_list_members", obj("list_id", list_id), grant), "members",
-			json("[{\"role\":\"editor\"},{\"role\":\"viewer\"}]")
+			json("[{\"role\":\"manager\"},{\"role\":\"viewer\"}]")
 		);
 		rejected_result(grant, "get_shopping_list", obj("list_id", j_number(999999)));
 		rejected_result(grant, "list_shopping_list_items", obj("list_id", j_number(999999)));

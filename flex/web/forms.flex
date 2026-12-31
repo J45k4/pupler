@@ -1,4 +1,4 @@
-import "base.flex";
+import "access.flex";
 
 fn field_label(col) {
 	if m_eq(col, "is_admin") { return "Administrator"; }
@@ -23,6 +23,7 @@ fn field_label(col) {
 fn record_title(name, row) {
 	let value = field(row, main_field(name));
 	if m_eq(name, "receipt_items") {
+		if !can("products:read") { return m_cat("Receipt #", field(row, "receipt_id")); }
 		value = field(get("products", j_integer(row, "product_id")), "name");
 		return m_cat(value, m_cat(" · Receipt #", field(row, "receipt_id")));
 	}
@@ -30,7 +31,7 @@ fn record_title(name, row) {
 		value = field(get("recipes", j_integer(row, "recipe_id")), "name");
 		return m_cat(value, m_cat(" · ", field(row, "meal_type")));
 	}
-	if m_eq(name, "time_entries") && !m_len(value) { value = field(get("projects", j_integer(row, "project_id")), "name"); }
+	if m_eq(name, "time_entries") && can("projects:read") && !m_len(value) { value = field(get("projects", j_integer(row, "project_id")), "name"); }
 	if m_eq(name, "location_points") && !m_len(value) { value = m_cat(field(row, "latitude"), m_cat(", ", field(row, "longitude"))); }
 	if m_eq(name, "jobs") { value = m_cat("Clockify import #", field(row, "id")); }
 	if !m_len(value) { return m_cat("#", field(row, "id")); }
@@ -54,10 +55,10 @@ fn ref_select(parent, col, value, needed) {
 		i = i - 1;
 		let raw = at(rows, i);
 		let selected = word(raw, 0) == m_number(value);
-		if raw_visible(name, raw) && (!m_eq(name, "tracks") || admin() || word(raw, 4) == user_id()) && (selected || (n < 65 && !raw_field(name, raw, "archived_at"))) {
+		if raw_visible(name, raw) && (!is_list(name) || list_access(name, word(raw, 0), user_id(), member_raw(name, word(raw, 0), user_id()), 3)) && (!m_eq(name, "tracks") || admin() || word(raw, 4) == user_id()) && (selected || (n < 65 && !raw_field(name, raw, "archived_at"))) {
 			let row = record(name, raw);
 			let text = record_title(name, row);
-			if m_eq(name, "projects") && j_integer(row, "client_id") {
+			if m_eq(name, "projects") && can("clients:read") && j_integer(row, "client_id") {
 				text = m_cat(text, m_cat(" · ", field(get("clients", j_integer(row, "client_id")), "name")));
 			}
 			option(select, field(row, "id"), text, selected);
@@ -89,7 +90,7 @@ fn default_input(name, col) {
 			let i = 0;
 			while i < count(rows) {
 				let raw = at(rows, i);
-				if word(raw, 6) == id && word(raw, 7) > last { last = word(raw, 7); }
+				if raw_visible(name, raw) && word(raw, 6) == id && word(raw, 7) > last { last = word(raw, 7); }
 				i = i + 1;
 			}
 			return m_int(last + 1);
@@ -204,6 +205,8 @@ fn edit_field(parent, name, row, col) {
 	if m_eq(col, "email") || m_eq(col, "url") || m_eq(col, "password") || m_eq(col, "color") { kind = col; }
 	if starts(type, "int") { kind = "number"; }
 	let el = input(wrap, col, kind, value, 0);
+	if m_eq(name, "users") && m_eq(col, "username") { attr(el, "autocomplete", "username"); }
+	if m_eq(name, "users") && m_eq(col, "password") { attr(el, "autocomplete", "new-password"); }
 	if needed { required(el); }
 	if m_eq(name, "time_entries") && m_eq(col, "description") { timer_description(wrap, el); }
 	if starts(type, "decimal") { attr(el, "inputmode", "decimal"); attr(el, "data-decimal", ""); }
@@ -236,12 +239,13 @@ fn edit_form(parent, name, row) {
 	let p = first(split(resource_info(name, "writable"), 32));
 	while p {
 		let col = j_value(p);
-		let omit = contains_word("hidden removed completed_at user_id archived_at", col);
+		let omit = contains_word("hidden removed completed_at user_id archived_at is_admin", col) || !may_reference(col);
 		if m_eq(name, "time_entries") && m_eq(col, "user_id") && admin() { omit = 0; }
 		if row && is_list_item(name) && m_eq(col, list_key(name)) { omit = 1; }
 		if !omit { edit_field(f, name, row, col); }
 		p = next(p);
 	}
+	if m_eq(name, "users") { access_settings(f, row); }
 	if m_eq(name, "time_entries") { entry_controls(f, row); }
 	let foot = box(f, "actions wide");
 	if m_eq(name, "location_points") { attr(node(foot, "button", "quiet", "Use current location"), "data-locate", ""); }

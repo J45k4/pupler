@@ -49,11 +49,12 @@ Administrators can also grant `time:read_all` and `time:write_all`.
 `products:write` allows creating products directly with
 `create_product` or inline via `new_product` in `create_receipt` and
 `add_receipt_lines`; importing lines that use existing product IDs needs no
-product-write permission. Receipts, products and inventory retain
-Pupler's existing shared access model across users. Shopping lists and todo lists
-are visible only to their members; viewers can read, while editors can change
-lists, items or todos, and sharing. Existing MCP connections can either edit permissions on
-`/mcp/connections` or reconnect to update scopes.
+product-write permission. An app can only use permissions that its connected
+[user account](access.md) currently has. Account changes apply on the next
+request, including for previously issued tokens. Searching receipt groups
+requires the app's `products:read` scope and receipt access on the account.
+Use `get_account` to see the effective scopes and **Connected apps** at
+`/mcp/connections` to edit or revoke the connection.
 
 For example, ask Codex: **“Import this receipt photo into Pupler with every line,
 reuse matching products, and keep the original image.”** Codex can read the image
@@ -133,9 +134,10 @@ The optional `done` filter selects bought or unbought items.
   `set_shopping_list_member_role`, `remove_shopping_list_member`.
 
 Reading requires `shopping_lists:read` and membership in the list. Changes
-require `shopping_lists:write` and the `editor` role for an existing list, except
-`set_shopping_list_visibility`, which allows viewers and editors to change their
-own preference. Pass `{ list_id, hidden: true }` to hide a list or
+require `shopping_lists:write`. A `contributor` can set only `done` on an
+active item. An `editor` can also add, edit, remove and restore items. A
+`manager` can additionally rename, delete and share the list. With write access,
+any member including a `viewer` can use `set_shopping_list_visibility`. Pass `{ list_id, hidden: true }` to hide a list or
 `{ list_id, hidden: false }` to show it again. This preference is saved across
 devices and does not affect other members, access permissions, or list items.
 `remove_shopping_list_item` hides an item but preserves it for restoration;
@@ -167,11 +169,11 @@ create a cycle are rejected. Timestamps use ISO 8601 with an offset.
   `set_todo_list_member_role`, `remove_todo_list_member`.
 
 Reading requires `todos:read` and membership in the list. Changes require
-`todos:write` and the `editor` role for an existing list, except
-`set_todo_list_visibility`, which allows viewers and editors to hide or show a
-list for themselves only without affecting other members or todos. Todo statuses
-use readable strings (`open`, `done`, `archived`) and member roles use `viewer`
-or `editor`. `list_todos` returns open todos across all accessible lists by
+`todos:write`. A `contributor` can set only `status` to `open` or `done` on
+an active task. An `editor` can also create, edit, archive, restore and delete
+tasks. A `manager` can additionally rename, delete and share the list. With
+write access, any member including a `viewer` can hide or show a list for
+themselves using `set_todo_list_visibility`. `list_todos` returns open todos across all accessible lists by
 default; pass `list_id` to scope to one list, `status` (`open`, `done`,
 `archived`, or `all`) to include other statuses, `query` to match titles, and
 `due_after` / `due_before` (ISO 8601 with an offset) to filter by due date.

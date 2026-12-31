@@ -66,7 +66,13 @@ fault() {
 negative() {
 	fault policy "check_$1" "policy_$1" "$2"
 }
-negative list 's/if edit { required = 2; }/if edit { required = 1; }/'
+negative list 's/member_list, rank, required, 4)/member_list, rank, 1, 4)/'
+negative list 's/allowed \&\& web_require_acl/web_require_acl/'
+negative account 's/return grants \& ~0x30000;/return grants;/'
+negative toggle 's/fields == 1/fields >= 1/'
+negative location 's/!edit \&\& shared/shared/'
+negative delegated 's/policy_effective(grant, is_admin) \& account/policy_effective(grant, is_admin)/'
+negative project_move 's/can_write_time \&\& policy_time_visible/policy_time_visible/'
 negative list 's/web_require_acl(actor, list, member, member_list/web_require_acl(actor, list, actor, member_list/'
 negative list 's/web_require_acl(actor, list, member, member_list/web_require_acl(actor, list, member, list/'
 negative connection 's/!revoked \&\& web_require_owner(actor, owner)/!revoked/'

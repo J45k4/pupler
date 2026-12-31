@@ -5,6 +5,13 @@ The live store is `$DATA_PATH/pupler.flexdb`, including uploads and offline
 receipts. Run one writer per file. Keep the data directory private and keep
 backups on a separate disk or backup service.
 
+When upgrading an older FlexDB store or starting a SQLite import, review
+[account permissions](access.md#changes-and-upgrades) before opening access.
+Existing non-admins keep their earlier permissions under **Legacy**, and
+existing list editors retain sharing rights as Managers. Earlier releases
+do not enforce the new restrictions. Keep a pre-upgrade backup and review
+access again before reverting to an older release.
+
 ## Migrate an existing installation
 
 For a host without a checkout, see [the standalone importer](#convert-on-a-separate-server).

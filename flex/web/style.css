@@ -178,12 +178,18 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .stack, .fields, .field { display: grid; gap: 1rem; min-width: 0 }
 .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem }
 .wide { grid-column: 1/-1 }
+.account-access { border-top: 1px solid var(--line); padding-top: 1.2rem }
+.account-access [hidden] { display: none }
+.access-grid { grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .9rem }
+.access-sharing summary { cursor: pointer; font-weight: 620 }
+.access-sharing > :not(summary) { margin-top: .9rem }
 .field { gap: .42rem; align-content: start }
 .field > span { font-size: .86rem; font-weight: 620 }
 .inline > input:not([type=checkbox]), .inline select, .search > input:not([type=checkbox]) { flex: 1 1 9rem; width: auto; max-width: 25rem }
 .search { max-width: 35rem }
 .tabs { display: flex; align-items: center; gap: 1.35rem; border-bottom: 1px solid var(--line); overflow-x: auto }
 .tabs a { white-space: nowrap; display: block; padding: .5rem .1rem .7rem; font-weight: 590; font-size: .94rem; border-bottom: 2px solid transparent; color: var(--quiet) }
+.tabs[hidden], .tabs a[hidden] { display: none }
 .tabs a[aria-current], .tabs a:hover { color: var(--accent); border-color: currentColor }
 .auth { display: grid; place-items: center; min-height: 100dvh; padding: 1rem; background: radial-gradient(ellipse at 2% 5%, #ffdfb8, transparent 53%), radial-gradient(ellipse at 100% 96%, #c2ded4, transparent 50%) }
 .sign-in { width: min(100%, 27rem); gap: 1.2rem; padding: clamp(1.5rem, 4vw, 2.5rem); box-shadow: 0 20px 70px #44311c12 }
@@ -221,6 +227,9 @@ code { overflow-wrap: anywhere }
 	.card > .record + .record, .card > .list-item + .list-item { margin-top: -.95rem }
 	.record, .list-item { gap: .6rem; flex-wrap: wrap }
 	.row-main { flex-basis: 6rem }
+	.list-member:has(.role-edit) .row-main { flex-basis: 100% }
+	.role-edit { flex: 1 1 11rem; flex-wrap: nowrap; min-width: 0 }
+	.role-edit select { min-width: 0 }
 	.card, .page-heading, .inline { max-width: 100% }
 	.page-heading .inline { flex: 1 0 100% }
 	.page-heading time { font-size: .87rem }

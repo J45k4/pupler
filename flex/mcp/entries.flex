@@ -32,6 +32,7 @@ fn mcp_check_version(raw, args) {
 fn mcp_entry_result(row) {
 	if !row { return 0; }
 	if !mcp_read_time(j_integer(row, "user_id")) { return mcp_ack(ident(row), "success"); }
+	redact_links(row);
 	if mcp_can("projects:read") { j_add(row, "project", mcp_project_summary(j_integer(row, "project_id"))); }
 	let end = field(row, "ended_at");
 	j_add(row, "running", boolean(!m_len(end)));

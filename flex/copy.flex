@@ -40,6 +40,11 @@ fn check_copy(path, original_size) {
 		// Backups made before client grant types were recorded have only
 		// sequences and attachments. Opening the restored store adds modes.
 		let native_tables = 2;
+		let access = table("account_access");
+		if access {
+			if !account_access_matches(access) { fail(500, "Invalid account permissions."); }
+			native_tables = native_tables + 1;
+		}
 		let modes = table("oauth_client_modes");
 		if modes {
 			if !oauth_client_modes_matches(modes) { fail(500, "Invalid OAuth client settings."); }

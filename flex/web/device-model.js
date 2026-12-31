@@ -1,7 +1,7 @@
 import { defineSync, OFFLINE, OPTIMISTIC } from "../../flexscript/libs/monolith/sync.js"
 
 const mode = OPTIMISTIC | OFFLINE
-export const deviceModel = defineSync({
+const model = defineSync({
 	resources: {
 		entries: {
 			path: "/api/time-entries", mode, group: "timer", create: ["start"], member: ["stop"],
@@ -14,15 +14,60 @@ export const deviceModel = defineSync({
 	apply,
 })
 
+// Monolith normally keeps the confirmed snapshot fixed until the outbox
+// drains. An access change must also reach a blocked or uncertain outbox.
+// Use its existing account/epoch-locked local transaction without creating
+// a network operation or rewriting an attempt, base version or local ID.
+export const accessUpdate = Symbol("refresh device permissions")
+export const deviceModel = {
+	...model,
+	enqueue(state, path, method, input, ...args) {
+		if (path !== accessUpdate) return model.enqueue(state, path, method, input, ...args)
+		const { snapshot, revision } = input
+		if (state.revision !== revision || state.snapshot.account !== snapshot.account ||
+			state.snapshot.user.id !== snapshot.user.id || !snapshot.access_revision ||
+			state.snapshot.access_revision === snapshot.access_revision) return false
+		// Titles may have been copied from a now-private item or project.
+		// Keep the user's own changes and any exact retry payload intact.
+		for (const op of state.queue) delete op.title
+		state.snapshot = snapshot
+		return true
+	},
+}
 export const { eligible, newState, viewOf, enqueue, nextChange, attempt, acknowledge } = deviceModel
+
+// Pre-upgrade snapshots have no permissions. The server checks every
+// operation against live grants when the device reconnects.
+export function deviceAccess(snapshot, feature) {
+	return snapshot.permissions ? snapshot.permissions[feature] || "none" : "edit"
+}
+
+function permitted(snapshot, key, id, existing, method, body) {
+	if (deviceAccess(snapshot, key === "entries" ? "time" : "shopping_lists") !== "edit") return false
+	if (id && !existing) return false
+	if (key === "entries") return true
+	if (key === "lists") {
+		if (!id || existing.role === "manager") return true
+		return method === "PATCH" && Object.keys(body).length === 1 && typeof body.hidden === "boolean"
+	}
+	const parent = existing?.shopping_list_id ?? body.shopping_list_id
+	if (id && "shopping_list_id" in body && body.shopping_list_id !== parent) return false
+	const role = snapshot.lists.find(list => list.id === parent)?.role
+	if (role === "manager" || role === "editor") return true
+	return role === "contributor" && method === "PATCH" && !existing?.removed_at &&
+		Object.keys(body).length === 1 && typeof body.done === "boolean"
+}
 
 function apply(snapshot, operation, result, { name: key, id: target }) {
 	const { body, method, local_id, id } = operation
 	const recordId = target ?? local_id
 	const existing = snapshot[key].find(row => row.id === recordId)
+	// A send or preview may race a permission downgrade. Never reinsert
+	// previously readable data into the new snapshot.
+	if (!permitted(snapshot, key, target, existing, method, body)) return
 	const row = result ?? {
 		...key === "entries" ? { ended_at: null, user_id: snapshot.user.id } :
-			key === "items" ? { done: false, removed_at: null, unit: "pcs", quantity: 1 } : { hidden: false, role: "editor" },
+			key === "items" ? { done: false, removed_at: null, unit: "pcs", quantity: 1 } : { hidden: false, role: "manager" },
 		...existing, ...body, id: recordId, deviceOperation: id,
 	}
 	if (!result && key === "items") {
@@ -60,6 +105,7 @@ function prepare(snapshot, entry, { name: key, id }) {
 	const { path, method, body, time: now } = entry
 	const existing = snapshot[key].find(row => row.id === id)
 	if (id && !existing) throw new Error("That record is unavailable on this device. Open it online to refresh.")
+	if (!permitted(snapshot, key, id, existing, method, body)) throw new Error("You don’t have permission to make that change.")
 	const running = snapshot.entries.find(row => !row.ended_at)
 	const timer = key === "entries"
 	if (path.endsWith("/start")) body.started_at ??= now
@@ -74,7 +120,6 @@ function prepare(snapshot, entry, { name: key, id }) {
 			if (!row.ended_at && running && running.id !== id && Date.parse(row.started_at) <= Date.parse(running.started_at)) throw new Error("Start after the current timer.")
 		} else if (!row.name?.trim()) throw new Error("Enter a name.")
 	}
-	if (key === "items" && snapshot.lists.find(list => list.id === row.shopping_list_id)?.role !== "editor") throw new Error("Only editors can change items.")
 	const base = existing ?? (timer && !row.ended_at ? running : null)
 	let title = row.name || row.description || snapshot.projects?.find(p => p.id === row.project_id)?.name || "Time entry"
 	if (path.endsWith("/stop")) title = "Stop · " + title

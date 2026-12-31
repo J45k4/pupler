@@ -113,6 +113,7 @@ fn merge_projects(target, body) {
 	while i < count(rows) && !problem {
 		let raw = at(rows, i);
 		if word(raw, 2) == source_id {
+			if !policy_project_move(user_id(), word(raw, 1), admin(), can("time:write")) { return denied(); }
 			let row = record("time_entries", raw);
 			put(row, "project_id", j_number(target));
 			save("time_entries", raw, row);
@@ -125,6 +126,7 @@ fn merge_projects(target, body) {
 	while i < count(rows) && !problem {
 		let raw = at(rows, i);
 		if word(raw, 2) == source_id {
+			if !policy_project_move(user_id(), word(raw, 1), admin(), can("time:write")) { return denied(); }
 			if quick_match(word(raw, 1), target, word(raw, 3)) {
 				remove_row("time_quick_actions", raw);
 			} else {
@@ -142,8 +144,8 @@ fn merge_projects(target, body) {
 	}
 	if remove { remove_row("projects", from); }
 	let result = j_object();
-	j_add(result, "target", save("projects", to, record("projects", to)));
-	j_add(result, "source", old);
+	j_add(result, "target", exposed("projects", save("projects", to, record("projects", to))));
+	j_add(result, "source", exposed("projects", old));
 	j_add(result, "moved_time_entry_count", j_number(moved));
 	j_add(result, "source_deleted", boolean(remove));
 	j_add(result, "source_archived", boolean(archive));

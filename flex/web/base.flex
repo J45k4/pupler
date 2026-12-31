@@ -156,20 +156,24 @@ fn sidebar(root) {
 	let nav = node(side, "nav", 0, 0);
 	attr(nav, "aria-label", "Main");
 	nav_item(nav, "/", "Overview", "overview", m_eq(web_path, "/"));
-	nav_item(nav, "/shoppinglist", "Shopping lists", "bag", starts(web_path, "/shopping"));
-	nav_item(nav, "/todos", "Todos", "todo", starts(web_path, "/todo"));
-	nav_item(nav, "/locations", "Locations", "place", starts(web_path, "/location") || starts(web_path, "/tracks"));
-	node(nav, "p", "group-label", "Time");
-	nav_item(nav, "/time", "Timer", "clock", m_eq(web_path, "/time") || starts(web_path, "/time-"));
-	nav_item(nav, "/projects", "Projects", "folder", starts(web_path, "/projects"));
-	nav_item(nav, "/clients", "Clients", "people", starts(web_path, "/clients"));
-	nav_item(nav, "/time/overview", "Time reports", "report", starts(web_path, "/time/"));
-	node(nav, "p", "group-label", "Kitchen");
-	nav_item(nav, "/inventory", "Inventory", "box", starts(web_path, "/inventory"));
-	nav_item(nav, "/products", "Products", "tag", starts(web_path, "/product") || starts(web_path, "/ingredients"));
-	nav_item(nav, "/recipes", "Recipes", "book", starts(web_path, "/recipe") || starts(web_path, "/meal-"));
-	nav_item(nav, "/receipts", "Receipts", "receipt", starts(web_path, "/receipt") || starts(web_path, "/groups"));
-	nav_item(nav, "/spending", "Spending", "money", starts(web_path, "/spending"));
+	if can("shopping_lists:read") { nav_item(nav, "/shoppinglist", "Shopping lists", "bag", starts(web_path, "/shopping")); }
+	if can("todos:read") { nav_item(nav, "/todos", "Todos", "todo", starts(web_path, "/todo")); }
+	if can("locations:read") { nav_item(nav, "/locations", "Locations", "place", starts(web_path, "/location") || starts(web_path, "/tracks")); }
+	if can("time:read") || can("projects:read") || can("clients:read") {
+		node(nav, "p", "group-label", "Time");
+	}
+	if can("time:read") { nav_item(nav, "/time", "Timer", "clock", m_eq(web_path, "/time") || starts(web_path, "/time-")); }
+	if can("projects:read") { nav_item(nav, "/projects", "Projects", "folder", starts(web_path, "/projects")); }
+	if can("clients:read") { nav_item(nav, "/clients", "Clients", "people", starts(web_path, "/clients")); }
+	if can("time:read") { nav_item(nav, "/time/overview", "Time reports", "report", starts(web_path, "/time/")); }
+	if can("inventory:read") || can("products:read") || can("recipes:read") || can("receipts:read") || can("spending:read") {
+		node(nav, "p", "group-label", "Kitchen");
+	}
+	if can("inventory:read") { nav_item(nav, "/inventory", "Inventory", "box", starts(web_path, "/inventory")); }
+	if can("products:read") { nav_item(nav, "/products", "Products", "tag", starts(web_path, "/product") || starts(web_path, "/ingredients")); }
+	if can("recipes:read") { nav_item(nav, "/recipes", "Recipes", "book", starts(web_path, "/recipe") || starts(web_path, "/meal-")); }
+	if can("receipts:read") { nav_item(nav, "/receipts", "Receipts", "receipt", starts(web_path, "/receipt") || starts(web_path, "/groups")); }
+	if can("spending:read") { nav_item(nav, "/spending", "Spending", "money", starts(web_path, "/spending")); }
 	let users = api_visible("GET", "/api/users");
 	let integrations = api_visible("GET", "/api/external-integrations");
 	if users || integrations {

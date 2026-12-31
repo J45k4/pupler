@@ -45,6 +45,7 @@ fn protected_paths() {
 		legacy = j_next(legacy);
 	}
 	registered_paths(paths, "flex/routes.flex", "api_route(\"", 0);
+	registered_paths(paths, "flex/routes.flex", "scoped_route(\"", 0);
 	registered_paths(paths, "flex/model.flex", "resource(\"", 1);
 	includes_row(paths, j_text("/mcp"));
 	includes_row(paths, j_text("/version"));
@@ -137,8 +138,8 @@ fn run_authorization() {
 	if begin_case("punisher / time ownership isolates cookies and API keys while preserving administrator access") {
 		seeded(0);
 		let project = create("/api/projects", obj("name", j_text("Ownership")));
-		let alice = new_account("alice", "ownership-password", 0);
-		let bob = new_account("bob", "ownership-password", 0);
+		let alice = account_with_profile("alice", "ownership-password", 0, "member");
+		let bob = account_with_profile("bob", "ownership-password", 0, "member");
 		let auth = cookie_header(session_of(alice));
 		let key = http("POST", "/api/auth/api-keys", obj("name", j_text("Ownership")), auth, 201);
 		let input = obj("project_id", j_get(project, "id"));

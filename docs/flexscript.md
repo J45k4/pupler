@@ -93,13 +93,20 @@ administrator role. An API key owned by an administrator cannot satisfy that
 browser requirement. The UI can check a route before showing an action.
 Dispatch checks it again.
 
+[Account rules](../flex/access.flex) load from FlexDB on each authenticated
+request. The server combines account permissions with method-specific scopes,
+record ownership, list membership and any delegated scopes. See the
+[user access guide](access.md) for defaults, overrides and upgrade behavior.
+
 [Record access](../flex/resources.flex) filters FlexDB scans before counting
 and pagination. It also checks decoded records for detail reads and changes.
 Shopping and todo memberships must match the current actor and the specific
-list. Editors inherit viewing rights. Viewers may hide a list for themselves.
-Offline retries check the account and client and require current access to both
-the saved snapshot and the live row. A successful deletion can still be
-acknowledged with its ID and deletion flag.
+list. Contributors can check and uncheck items, Editors can change items and
+Managers can change the list and sharing. All roles can hide a list for
+themselves when the account can edit the module.
+Offline retries require module write access and check the account, client and
+visibility of both the saved snapshot and the live row. A successful deletion
+can still be acknowledged with its ID and deletion flag.
 
 OAuth and MCP use separate token and scope checks. MCP handlers share the
 record policies with the API. Monolith supplies the dispatch mechanism and
@@ -270,13 +277,14 @@ The device never silently assigns an attempted write a fresh session.
 Connect an MCP client to `http://localhost:5995/mcp` for local development.
 The native server implements the 98 tools in Pupler `v0.1.8`. Use `tools/list`
 for their input schemas and `get_account` to see your current permissions.
-Existing connections keep their grants. Edit them in **Connected apps** at
+Existing connections keep their grants, limited by current account rules.
+Edit them in **Connected apps** at
 `/mcp/connections` or reconnect. Read and write permissions are independent.
 
 | Area | Permissions | Behavior |
 | --- | --- | --- |
 | Products | `products:read`, `products:write` | Search before calling `create_product`. You can reuse its ID on a receipt, in inventory or on a shopping list. Inline receipt product creation also requires write access. |
-| Todos | `todos:read`, `todos:write` | Only members can see lists. Editors manage tasks and sharing. Viewers and editors can hide lists for themselves. |
+| Shopping and todos | `shopping_lists:read`, `shopping_lists:write`, `todos:read`, `todos:write` | Only members can see a list. A [list role](access.md#sharing-lists-and-inviting-users) controls changes. |
 | Time | `time:read`, `time:write` | Timers, entries, shortcuts and reports default to the connected account, including for administrators. |
 | Team time | `time:read_all`, `time:write_all` | Only administrators can grant these. Both start unchecked on the consent page. Demotion removes team access immediately. |
 | Projects and clients | `projects:read`, `projects:write`, `clients:read`, `clients:write` | These records are shared. Permission to see time does not grant access to project or client names. |
@@ -414,7 +422,7 @@ selected production modules was reached.
 | --- | ---: | ---: | ---: |
 | Flexscript SDK outside sync | 108 | 99 | 43 |
 | Monolith sync | 28 | 22 | 37 |
-| Pupler permissions and workflows | 27 | 17 | 16 |
+| Pupler permissions and workflows | 32 | 22 | 22 |
 | Pupler inventory, receipts, spending, time, retries and paging | 50 | 37 | 37 |
 
 Roots include specification helpers. A single root may check several
@@ -441,8 +449,12 @@ scripts. They do not measure coverage across the entire application.
   with Pupler's audience-specific permission calculation.
 - Monolith stores and reads the request identity and scopes against the same
   route table. Only a successful guard can select the registered handler.
-  Private lists require a matching actor and list ID. Shared edits require
-  an editor. Pending images can only be claimed by the original grant.
+  Private lists require the matching actor, list, minimum role and account
+  permission. Contributor toggles require a single active-state change.
+  Account grants cannot give a non-admin team time. Delegated permissions
+  equal the intersection of valid grants and current account access after
+  the team check. Additional decisions check location ownership and moving
+  someone else's time. Pending images can only be claimed by the original grant.
 - Offline replay requires the original account and client. A non-admin
   reading a cached time entry must own both versions.
 - SDK contracts also cover HTTP framing and receive budgets, Monolith request
@@ -473,7 +485,7 @@ The local compiler reads the same SMT-LIB files as Z3. It first finds and
 replays a concrete starting state, then proves the negated property impossible.
 It uses exact integers for products and division, including intermediate values
 wider than 64 bits. The sync models use symbolic maps for queues and projections.
-These claims supplement the 213 source proof roots above. Ordinary Flexscript
+These claims supplement the 218 source proof roots above. Ordinary Flexscript
 arithmetic keeps its machine-word behavior. A model only establishes the stated
 property under its assumptions, including atomic recovery and serialized writers.
 

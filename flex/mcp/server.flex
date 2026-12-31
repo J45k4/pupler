@@ -26,9 +26,10 @@ fn authenticate_mcp() {
 	// Compute permissions for this request only, after persisting activity.
 	// Never write a role-filtered set back over the owner's original grant.
 	let scopes = field(mcp_grant, "scope");
-	let bits = scope_mask(scopes);
+	let bits = policy_delegated(scope_mask(scopes), load_access(), admin());
+	linked_access = bits;
 	j_add(mcp_grant, "permissions", j_number(bits));
-	put(mcp_grant, "scope", j_text(scope_names(scopes, policy_effective(bits, admin()))));
+	put(mcp_grant, "scope", j_text(scope_names(scopes, bits)));
 	return 1;
 }
 
@@ -59,7 +60,7 @@ fn mcp_challenge(fd, scope) {
 }
 
 fn rpc_init(params) {
-	return mcp_initialize(params, "pupler", "1.0.0", "Manage Pupler receipts, products, inventory, shopping lists, todos, time tracking, projects and clients. Time defaults to the connected user. Check the running timer before starting or switching. Resolve ambiguous project and client names using list_projects and list_clients. Prefer archiving shared projects and clients. Preview project merges first. Use the user's IANA timezone for calendar reports. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, editors can change items and sharing. Viewers and editors can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up. Todo lists are private to their members; viewers can read, editors can manage todos and sharing, and members can hide or show lists for themselves using set_todo_list_visibility. Prefer archiving todos with update_todo instead of deleting them when history should be kept.");
+	return mcp_initialize(params, "pupler", "1.0.0", "Manage Pupler receipts, products, inventory, shopping lists, todos, time tracking, projects and clients. Time defaults to the connected user. Check the running timer before starting or switching. Resolve ambiguous project and client names using list_projects and list_clients. Prefer archiving shared projects and clients. Preview project merges first. Use the user's IANA timezone for calendar reports. Search products before creating new ones or matching receipt lines; ask about ambiguous products or unreadable amounts. Upload original image bytes using prepare_receipt_image_upload, then create_receipt with all lines and image_id. Reuse the same idempotency_key when retrying an import. Shopping lists are private to their members; viewers can read, contributors can tick items, editors can change items, and managers can change sharing. Members can hide or show lists for themselves using set_shopping_list_visibility; hiding does not change anyone else's view. Inventory is shared across users; search products before adding inventory items and consume items instead of deleting them when they are used up. Todo lists are private to their members; viewers can read, contributors can tick tasks, editors can edit tasks, managers can manage sharing, and members can hide or show lists for themselves using set_todo_list_visibility. Prefer archiving todos with update_todo instead of deleting them when history should be kept.");
 }
 
 fn call_tool(name, scope, args) {
@@ -68,7 +69,7 @@ fn call_tool(name, scope, args) {
 		let out = j_object();
 		j_add(out, "user", project_fields(viewer, "id name username"));
 		j_add(out, "scopes", split(field(mcp_grant, "scope"), 32));
-		j_add(out, "shared_receipts", boolean(1));
+		j_add(out, "shared_receipts", boolean(mcp_can("receipts:read")));
 		return out;
 	}
 	if starts(scope, "shopping_lists:") { return mcp_shopping(name, args); }
@@ -77,6 +78,8 @@ fn call_tool(name, scope, args) {
 	if starts(scope, "clients:") { return mcp_catalog_tool("clients", name, args); }
 	if starts(scope, "projects:") { return mcp_catalog_tool("projects", name, args); }
 	if starts(scope, "time:") {
+		if j_get(args, "project_id") && !can("projects:read") { return denied(); }
+		if j_get(args, "client_id") && !(can("clients:read") && can("projects:read")) { return denied(); }
 		let owner = mcp_owner(args);
 		if problem { return 0; }
 		if contains_word("get_running_timer start_timer stop_timer switch_timer restart_timer", name) { return mcp_timer(name, owner, args); }

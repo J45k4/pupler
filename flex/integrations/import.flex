@@ -55,6 +55,7 @@ fn import_identity(name, display, email, result) {
 		j_add(row, "is_admin", boolean(0));
 	} else { j_add(row, "color", j_text("#2d7c6f")); }
 	if !save(name, 0, row) { return 0; }
+	if users && !save_access(row, 0, j_object()) { return 0; }
 	return memo_id(key, ident(row), 1);
 }
 

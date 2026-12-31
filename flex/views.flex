@@ -58,6 +58,7 @@ fn history_page(name, rows, offset, limit) {
 
 fn receipt_view(totals) {
 	if totals {
+		if !can("spending:read") { return denied(); }
 		if !check_params("view group_id q before") { return 0; }
 	} else if !check_params("view group_id q before cursor limit") { return 0; }
 	if !totals && web_has("cursor") && !m_len(web_get("cursor")) { return field_error("cursor"); }
@@ -128,6 +129,7 @@ fn shopping_view(overview) {
 }
 
 fn descriptions() {
+	if !can("projects:read") { return denied(); }
 	if !check_params("view user_id project_id q") { return 0; }
 	let owner = report_owner();
 	let project = number_param("project_id", 0, 9007199254740991);
@@ -141,7 +143,8 @@ fn timer_option(project, description, terms, seen) {
 	if word(project, 4) { return 0; }
 	let id = word(project, 0);
 	let name = word(project, 2);
-	let client = word(raw_by_id("clients", word(project, 1)), 1);
+	let client = 0;
+	if can("clients:read") { client = word(raw_by_id("clients", word(project, 1)), 1); }
 	let value = "";
 	if seen {
 		description = trim(description);
@@ -210,6 +213,7 @@ fn timer_option_page(result, terms, offset, limit, history) {
 }
 
 fn timer_options() {
+	if !can("projects:read") { return denied(); }
 	if !check_params("view q offset limit projects_only") { return 0; }
 	let offset = number_param("offset", 0, 9007199254740991);
 	let limit = number_param("limit", 10, 50);
@@ -281,6 +285,7 @@ fn quick_usage(actions, project, description, date, ms, star) {
 // Insert them newest first so they retain that order as we accumulate entries.
 fn quick_index(actions, capacity) {
 	let quick = buckets(actions, capacity);
+	if !can("projects:read") { return quick; }
 	let stars = select_rows("time_quick_actions", 0);
 	let i = 0;
 	while i < size_of(stars) {
@@ -385,7 +390,7 @@ fn timer_view(history) {
 			if !first(year) { j_add(year, "last", j_text(date)); }
 			put(year, "first", j_text(date));
 		} else if !running { running = raw; }
-		if !word(raw_by_id("projects", project), 4) {
+		if can("projects:read") && !word(raw_by_id("projects", project), 4) {
 			let ms = elapsed_ms(instant(date), end);
 			if project { project_usage(group_by(projects, m_int(project)), project, date, ms); }
 			quick_usage(quick, project, word(raw, 3), date, ms, 0);

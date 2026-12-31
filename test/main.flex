@@ -6,6 +6,7 @@ import "api-keys.flex";
 import "cli.flex";
 import "mcp.flex";
 import "permissions.flex";
+import "access.flex";
 import "mcp-time.flex";
 import "mcp-products-todos.flex";
 import "passkeys.flex";
@@ -33,6 +34,7 @@ fn main(argc, argv) {
 	run_cli();
 	run_mcp();
 	run_permissions();
+	run_access();
 	run_mcp_time();
 	run_mcp_products_todos();
 	run_passkeys();

@@ -69,7 +69,7 @@ fn accept_image() {
 	let raw = by_value("mcp_uploads", "token_hash", digest(secret), 1);
 	let row = record("mcp_uploads", raw);
 	let grant = access_grant(field(row, "grant_id"));
-	let can_write = policy_can(scope_mask(field(grant, "scope")), scope_bit("receipts:write"), 0);
+	let can_write = policy_can(scope_mask(grant_scopes(grant)), scope_bit("receipts:write"), 0);
 	if !policy_upload(oauth_valid(row), grant, can_write, truth(row, "consumed"), m_len(field(row, "path"))) {
 		return fail(401, "Invalid or expired upload link.");
 	}

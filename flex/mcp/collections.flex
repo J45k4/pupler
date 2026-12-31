@@ -81,6 +81,14 @@ fn mcp_page(name, label, args) {
 }
 
 fn mcp_page_into(out, name, label, args) {
+	// Some tools span modules. For example, the products:read tool for
+	// receipt groups still needs receipt access on the underlying account.
+	if !resource_allowed(name, 0) { return denied(); }
+	let filter = first(args);
+	while filter {
+		if !may_reference(key(filter)) { return denied(); }
+		filter = next(filter);
+	}
 	if m_eq(name, "shopping_list_items") && !list_member(name, j_integer(args, "list_id"), user_id()) { return missing(); }
 	let rows = scan(name);
 	let values = j_add(out, label, j_array());
@@ -100,6 +108,7 @@ fn mcp_page_into(out, name, label, args) {
 			else if m_eq(name, "time_entries") { row = mcp_entry_result(row); }
 			else if m_eq(name, "todo_lists") { row = mcp_todo_role(exposed(name, row)); }
 			else if m_eq(name, "projects") {
+				redact_links(row);
 				if j_get(args, "status") { row = mcp_project_client(row); }
 			}
 			else { row = with_references(name, row); }

@@ -1,12 +1,15 @@
 import "integrations.flex";
 
 fn move_handle(el, kind, id) {
+	if !resource_allowed(j_string(routes, kind), 1) { return el; }
 	attr(el, "draggable", "true");
 	attr(el, "data-move", kind);
 	return attr(el, "data-record", m_int(id));
 }
 
 fn drop_area(el, kind, id) {
+	if m_eq(kind, "group") && !can("receipts:write") { return el; }
+	if m_eq(kind, "container") && !can("inventory:write") { return el; }
 	attr(el, "data-drop", kind);
 	return attr(el, "data-dest", m_int(id));
 }
@@ -50,6 +53,7 @@ fn receipt_column(parent, group, full) {
 	else { link(top, name, target, "row-title"); }
 	node(top, "small", "pill", m_int(n));
 	let total = first(j_get(group, "totals"));
+	if !can("spending:read") { total = 0; }
 	let shown = 0;
 	while total && (full || shown < 4) && !problem {
 		let amount = receipt_amount(total);
@@ -77,7 +81,7 @@ fn receipt_column(parent, group, full) {
 		raw = next(raw);
 	}
 	let foot = box(parent, "card-heading");
-	link(foot, "+ Receipt", m_cat("/receipts/new?group_id=", value), "text-link");
+	if can("receipts:write") { link(foot, "+ Receipt", m_cat("/receipts/new?group_id=", value), "text-link"); }
 	if n { link(foot, "View all →", target, "text-link"); }
 	return head;
 }

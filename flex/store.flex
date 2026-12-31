@@ -21,6 +21,13 @@ database Pupler {
 		client_id: text;
 		allow_refresh: i64;
 	}
+	// Kept outside the import manifest so pre-permission databases and
+	// SQLite imports retain their original users and column layout.
+	table account_access {
+		id: rowid;
+		user_id: i64;
+		grants: text;
+	}
 }
 
 global db = 0;

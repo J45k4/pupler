@@ -186,11 +186,13 @@ fn report_owner() {
 }
 
 fn record_duration(projects, clients, id, ms) {
+	if !can("projects:read") { id = 0; }
 	let project = group_by(projects, m_int(id));
 	let fresh = !first(project);
 	if fresh {
 		let raw = raw_by_id("projects", id);
-		let client = raw_by_id("clients", word(raw, 1));
+		let client = 0;
+		if can("clients:read") { client = raw_by_id("clients", word(raw, 1)); }
 		let name = "No project";
 		let color = "#9ca3af";
 		if raw { name = word(raw, 2); color = word(raw, 3); }

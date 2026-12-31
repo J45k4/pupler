@@ -359,7 +359,7 @@ fn run_offline() {
 		expect(second, "status", j_number(200));
 		let reassigned = path_id("/api/time-entries", j_get(second, "result"));
 		patch(reassigned, obj("user_id", j_number(2)));
-		patch("/api/users/2", obj("is_admin", j_boolean(0)));
+		patch("/api/users/2", pair("is_admin", j_boolean(0), "access_profile", j_text("member")));
 		http("GET", reassigned, 0, cookie_header(other), 200);
 		expect(send_one(team), "status", j_number(404));
 		let deletion = op("DELETE", reassigned, j_object());

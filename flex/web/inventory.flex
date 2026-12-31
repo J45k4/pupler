@@ -19,14 +19,14 @@ fn inventory_item_line(parent, raw) {
 	if word(raw, 10) {
 		label(detail, "Consumed");
 		moment(detail, word(raw, 10), "date");
-		toggle_action(line, m_cat("/api", path), "consumed_at", "", "Restore");
+		if can("inventory:write") { toggle_action(line, m_cat("/api", path), "consumed_at", "", "Restore"); }
 	} else {
 		if word(raw, 9) {
 			label(detail, "Expires");
 			let day = moment(detail, word(raw, 9), "date");
 			if timestamp(word(raw, 9)) < wall_ms() { ui_class(day, "overdue"); }
 		}
-		toggle_action(line, m_cat("/api", path), "consumed_at", now_iso(), "Consume");
+		if can("inventory:write") { toggle_action(line, m_cat("/api", path), "consumed_at", now_iso(), "Consume"); }
 	}
 	return line;
 }
@@ -40,6 +40,7 @@ fn inventory_count(parent, branch) {
 fn inventory_tools(parent, branch) {
 	let id = field(branch, "id");
 	let links = box(parent, "actions stock-tools");
+	if !can("inventory:write") { return link(links, "Details", m_cat("/inventory-containers/", id), "text-link"); }
 	link(links, "Edit", m_cat("/inventory-containers/", id), "text-link");
 	link(links, "+ Item", m_cat("/inventory-items/new?container_id=", id), "text-link");
 	link(links, "+ Container", m_cat("/inventory-containers/new?parent_container_id=", id), "text-link");
@@ -124,7 +125,7 @@ fn inventory_page(parent) {
 	let head = heading(parent, "Inventory");
 	let tools = box(head, "actions");
 	if id { inventory_tools(tools, branch); }
-	else {
+	else if can("inventory:write") {
 		link(tools, "+ Container", "/inventory-containers/new", "button quiet");
 		add_link(tools, "inventory_items");
 	}

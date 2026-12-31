@@ -98,7 +98,7 @@ export function mount(scroll, previous) {
 			element.style.width = (100 / count) + "%"
 			if (/^#[0-9a-f]{6}$/i.test(element.dataset.color)) element.style.setProperty("--project", element.dataset.color)
 		}
-		select(column, from, to)
+		if (column.dataset.create) select(column, from, to)
 	}
 	scroll.classList.add("ready")
 	const selected = scroll.querySelector("[data-focus]")

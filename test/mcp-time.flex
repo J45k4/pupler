@@ -407,7 +407,7 @@ fn run_mcp_time() {
 		expect(results, "descriptions.0.text", j_text("Daily report"));
 		mcp("unstar_time_quick_action", pin);
 		count_is(j_get(mcp("list_time_quick_actions", j_object()), "quick_actions"), 3);
-		let guest = new_account("other", "example-password", 0);
+		let guest = account_with_profile("other", "example-password", 0, "legacy");
 		let guest_token = access(authorize("time:read", session_of(guest)));
 		count_is(j_get(mcp_with("list_time_quick_actions", j_object(), guest_token), "quick_actions"), 0);
 		count_is(j_get(mcp_with("suggest_time_descriptions", obj("project_id", project_id), guest_token), "descriptions"), 0);
@@ -695,7 +695,7 @@ fn run_mcp_time() {
 		time_server(0);
 		let source = mcp_project("Pupler");
 		let target = mcp_project("Destination");
-		let guest = new_account("other", "example-password", 0);
+		let guest = account_with_profile("other", "example-password", 0, "legacy");
 		let guest_token = access(authorize(time_personal(), session_of(guest)));
 		let team = j_get(authorize(m_cat(time_admin_scopes(), " projects:read projects:write"), cookie), "access_token");
 		let a = manual_entry(source, obj("description", j_text("Personal")), mcp_token);
@@ -832,7 +832,7 @@ fn run_mcp_time() {
 	}
 	if begin_case("mcp-time / consent, connection edits and demotion enforce team permissions on the same tokens") {
 		time_server(0);
-		let guest = new_account("other", "example-password", 0);
+		let guest = account_with_profile("other", "example-password", 0, "legacy");
 		let pending = pending_auth(m_cat("time:read ", time_admin_scopes()), session_of(guest));
 		// Submit the requested admin scopes even though the server filtered
 		// the consent screen down to the guest's available permissions.
@@ -854,7 +854,7 @@ fn run_mcp_time() {
 		let second = new_account("second", "example-password", 1);
 		let elevated = authorize(m_cat(time_admin_scopes(), " time:read"), session_of(second));
 		expect(mcp_with("get_running_timer", obj("user_id", j_number(1)), access(elevated)), "running", j_nothing());
-		patch(path_id("/api/users", second), obj("is_admin", j_boolean(0)));
+		patch(path_id("/api/users", second), pair("is_admin", j_boolean(0), "access_profile", j_text("member")));
 		forbidden(access(elevated), "list_time_entries", obj("all_users", j_boolean(1)), "time:read_all");
 		forbidden(access(elevated), "start_timer", obj("user_id", j_number(1)), "time:write_all");
 		expect(mcp_with("get_account", j_object(), access(elevated)), "scopes", json("[\"time:read\"]"));
@@ -1044,7 +1044,7 @@ fn run_mcp_time() {
 	}
 	if begin_case("mcp-time / team read and write permissions remain independent from each other and personal access") {
 		time_server(0);
-		let guest = new_account("other", "example-password", 0);
+		let guest = account_with_profile("other", "example-password", 0, "legacy");
 		let project_id = mcp_project("Pupler");
 		let guest_token = access(authorize("time:read time:write", session_of(guest)));
 		let entry_id = j_get(manual_entry(project_id, obj("description", j_text("Guest details")), guest_token), "id");

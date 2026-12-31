@@ -75,7 +75,7 @@ fn run_tracks() {
 	if begin_case("tracks / users cannot append to or detach points from another user's track") {
 		seeded(0);
 		let track = create("/api/tracks", obj("name", j_text("Admin route")));
-		create("/api/users", json("{\"name\":\"Other\",\"username\":\"other\",\"password\":\"password\"}"));
+		create("/api/users", json("{\"name\":\"Other\",\"username\":\"other\",\"password\":\"password\",\"access_profile\":\"legacy\"}"));
 		let login = request("POST", "/api/auth/login", json("{\"username\":\"other\",\"password\":\"password\"}"), 0);
 		require_status(login, 200);
 		let headers = obj("cookie", j_get(login, "cookie"));

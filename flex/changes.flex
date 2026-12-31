@@ -44,6 +44,8 @@ fn setup(body) {
 	put(user, "is_admin", boolean(1));
 	if !check_user(0, user, body) || !save("users", 0, user) { return 0; }
 	viewer = user;
+	if !save_access(user, 0, body) { return 0; }
+	load_access();
 	if !default_list("shoppinglists", "Shopping") || !default_list("todo_lists", "General") { return 0; }
 	status = 201;
 	return sign_in(user);
@@ -54,8 +56,9 @@ fn check_references(name, row) {
 	while col {
 		let linked = reference(key(col));
 		if linked && j_kind(col) > 0 {
-			if !raw_by_id(linked, j_value(col)) {
-				if m_eq(linked, "tracks") { return missing(); }
+			let raw = raw_by_id(linked, j_value(col));
+			if m_eq(linked, "tracks") && !raw_visible(linked, raw) { return missing(); }
+			if !raw {
 				if m_eq(linked, "products") { return fail(400, "Reference to a missing product."); }
 				if m_eq(linked, "inventory_containers") { return fail(400, "Inventory container not found"); }
 				if m_eq(linked, "receipt_items") { return fail(400, "Receipt line not found"); }
@@ -193,7 +196,7 @@ fn replacement(name, body) {
 	while item {
 		let col = j_value(item);
 		let keep = contains_word("password is_admin removed shopping_list_id todo_list_id", col);
-		if !keep && !j_get(body, col) {
+		if !keep && may_reference(col) && !j_get(body, col) {
 			if m_eq(col, "color") { put(body, col, j_text(default_color(trim(j_string(body, "name"))))); }
 			else if m_eq(col, "user_id") && !admin() { put(body, col, j_number(user_id())); }
 			else if optional(type_for(name, col)) { put(body, col, nothing()); }
@@ -208,14 +211,14 @@ fn change(name, id, body) { return write_resource(name, id, body, 0); }
 
 fn write_resource(name, id, body, replace) {
 	if m_eq(name, "jobs") { return fail(405, "Jobs are read-only."); }
-	if m_eq(resource_info(name, "guard"), "admin-browser") && !admin_session() { return denied(); }
+	if !resource_allowed(name, 1) { return denied(); }
 	let raw = 0;
 	let row = j_object();
 	if id {
 		raw = raw_by_id(name, id);
 		row = record(name, raw);
 		if !visible(name, row) { return missing(); }
-		if !may_edit(name, row) && !is_list(name) { return denied(); }
+		if !may_edit(name, row) && !is_list(name) && (replace || !tick_only(name, row, body)) { return denied(); }
 		if !first(body) { return fail(400, "Provide at least one change."); }
 	}
 	if m_eq(name, "time_entries") && !admin() && j_get(body, "user_id") && j_integer(body, "user_id") != user_id() { return denied(); }
@@ -226,6 +229,9 @@ fn write_resource(name, id, body, replace) {
 	if !raw { status = 201; }
 	if is_list(name) { return change_list(name, raw, row, body); }
 	if !save(name, raw, row) { return 0; }
+	if m_eq(name, "users") {
+		if !save_access(row, raw, body) || !share_on_invite(ident(row), j_get(body, "shared_lists")) { return 0; }
+	}
 	if id && m_eq(name, "recipes") { return recipe_detail(get(name, id)); }
 	return with_references(name, get(name, ident(row)));
 }
@@ -240,6 +246,9 @@ fn dependents(name, column, id, mode) {
 		let raw = at(rows, i);
 		if word(raw, index) == id {
 			if m_eq(mode, "restrict") { return fail(409, m_cat("Still referenced by ", name)); }
+			if m_eq(mode, "detach") && !may_edit(name, record(name, raw)) { return denied(); }
+			if m_eq(name, "time_quick_actions") && !policy_project_move(user_id(), word(raw, 1), admin(), can("time:write")) { return denied(); }
+			if m_eq(name, "clockify_project_links") && !admin() { return denied(); }
 			if m_eq(mode, "delete") { remove_row(name, raw); }
 			else {
 				let row = record(name, raw);
@@ -307,6 +316,8 @@ fn delete_resource(name, id) {
 	} else if m_eq(name, "inventory_items") { remove_gallery(name, id); }
 	else if m_eq(name, "users") {
 		if id == user_id() { return fail(400, "You cannot delete your own account."); }
+		let access = by_value("account_access", "user_id", id, 0);
+		if access && !remove_row("account_access", access) { return 0; }
 		dependents("location_points", "added_by", id, "restrict");
 		dependents("tracks", "added_by", id, "restrict");
 		dependents("oauth_authorizations", "user_id", id, "delete");

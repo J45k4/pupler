@@ -85,7 +85,7 @@ fn run_cli() {
 		let options = cli_env(base, 0);
 		let created = cli(h_args("todo-lists", "create", "--json", "--name", "Home", 0), options, 0);
 		let list = cli_json(created);
-		expect(list, "role", j_number(2));
+		expect(list, "role", j_number(4));
 		expect(list, "hidden", j_boolean(0));
 		let added = cli(
 			h_add(h_args("todos", "create", "--json", "--todo-list-id", ref_id(list), "--title"), "Water plants"),

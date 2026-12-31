@@ -36,7 +36,7 @@ fn run_e2e() {
 			equal(item(pinned, i + 1), item(automatic, i));
 			i = i + 1;
 		}
-		let viewer = cookie_header(session_of(new_account("star-viewer", "viewer-password", 0)));
+		let viewer = cookie_header(session_of(account_with_profile("star-viewer", "viewer-password", 0, "member")));
 		equal(actions(viewer), j_array());
 		star("DELETE", "Task 0", project, viewer);
 		expect(actions(0), "0.starred", j_boolean(1));

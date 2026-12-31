@@ -11,10 +11,54 @@ fn check_time_visible(actor, owner, is_admin) {
 
 reads nothing;
 modifies nothing;
-ensures result == old(actor > 0 && member == actor && list > 0 && member_list == list &&
-	(role == 2 || (!edit && role == 1)));
-fn check_list(actor, list, member, member_list, role, edit) {
-	return policy_list(actor, list, member, member_list, role, edit);
+ensures result == old(allowed && actor > 0 && member == actor && list > 0 && member_list == list &&
+	required >= 1 && required <= rank && rank <= 4);
+fn check_list(actor, list, member, member_list, rank, required, allowed) {
+	return policy_list(actor, list, member, member_list, rank, required, allowed);
+}
+
+reads nothing;
+modifies nothing;
+ensures old(actor > 0 && all > 0) || result == 0;
+ensures !old(actor > 0 && all > 0 && is_admin == 1) || result == old(all);
+ensures old(is_admin == 1) || !(result & 0x30000);
+ensures old(is_admin == 1) || (result & ~old(grants)) == 0;
+ensures old(is_admin == 1 || (grants >= 0 && !(grants & ~all))) || result == 0;
+ensures !old(actor > 0 && all > 0 && is_admin != 1 && grants >= 0 && !(grants & ~all)) || result == old(grants & ~0x30000);
+fn check_account(actor, is_admin, grants, all) {
+	return policy_account(actor, is_admin, grants, all);
+}
+
+reads nothing;
+modifies nothing;
+ensures result == old(eligible && fields == 1 && state >= 1 && state <= 2);
+fn check_toggle(eligible, fields, state) {
+	return policy_toggle(eligible, fields, state);
+}
+
+reads nothing;
+modifies nothing;
+ensures result == old(actor > 0 && (actor == owner || is_admin == 1 || (shared && !edit)));
+fn check_location(actor, owner, is_admin, shared, edit) {
+	return policy_location(actor, owner, is_admin, shared, edit);
+}
+
+reads nothing;
+modifies nothing;
+ensures result == old(can_write && actor > 0 && (actor == owner || is_admin == 1));
+fn check_project_move(actor, owner, is_admin, can_write) {
+	return policy_project_move(actor, owner, is_admin, can_write);
+}
+
+reads nothing;
+modifies nothing;
+ensures (result & ~old(account)) == 0 && (result & ~old(grant)) == 0;
+ensures old(is_admin) == 1 || !(result & 0x30000);
+ensures !old(grant < 0 || grant > 0x3ffff || account < 0) || result == 0;
+ensures !old(grant >= 0 && grant <= 0x3ffff && account >= 0 && is_admin == 1) || result == old(grant & account);
+ensures !old(grant >= 0 && grant <= 0x3ffff && account >= 0 && is_admin != 1) || result == old(grant & account & 0xffff);
+fn check_delegated(grant, account, is_admin) {
+	return policy_delegated(grant, account, is_admin);
 }
 
 reads nothing;

@@ -47,12 +47,14 @@ fn run_device_model() {
 		equal(dispatch("/time/weekly", "navigate", "GET"), j_text("/offline"));
 		equal(dispatch("/shoppinglist", "navigate", "GET"), j_text("/offline"));
 		equal(dispatch("/timer-picker.js", "cors", "GET"), j_text("/timer-picker.js"));
+		equal(dispatch("/offline/device-model.js", "cors", "GET"), j_text("/offline/device-model.js"));
+		equal(dispatch("/offline/device-store.js", "cors", "GET"), j_text("/offline/device-store.js"));
 		equal(dispatch("/api/time-entries?view=timer-options", "cors", "GET"), 0);
 		equal(dispatch("/api/offline/snapshot", "navigate", "GET"), 0);
 		equal(dispatch("/api/offline/sync", "cors", "POST"), 0);
 		equal(dispatch("/login", "navigate", "GET"), 0);
 		equal(dispatch("https://example.invalid/time", "navigate", "GET"), 0);
-		equal(dispatch("/device-model.js?private=1", "cors", "GET"), 0);
+		equal(dispatch("/offline/device-model.js?private=1", "cors", "GET"), 0);
 		finish_device();
 	}
 	if begin_case("native / offline timer options match the online search and include pending descriptions") {
@@ -148,6 +150,42 @@ fn run_device_model() {
 		expect(reply, "status", j_number(409));
 		ack(reply, -1);
 		expect(get(path), "description", j_text("Original"));
+		finish_device();
+	}
+	if begin_case("access / the offline model enforces list roles, refreshes revoked access and preserves an uncertain request") {
+		setup();
+		let session = other_member();
+		let list = member_list("Household", "contributor");
+		let path = item_path(list);
+		let initial = snapshot(session);
+		init_model(initial);
+		let done = obj("done", j_boolean(1));
+		let edit = obj("name", j_text("Another name"));
+		throws("enqueue", three(j_text(path), j_text("PATCH"), merge(done, edit)));
+		throws("enqueue", three(j_text(path), j_text("DELETE"), j_object()));
+		throws("enqueue", three(j_text(path_id("/api/shopping-lists", list)), j_text("PATCH"), edit));
+		enqueue(path, "PATCH", done);
+		expect(view(), "items.0.done", j_boolean(1));
+		let frozen = attempt(sync_session(session));
+		let current = replace(model_state(), "revision", j_number(12));
+		load_state(current);
+		set_rules("{\"shopping_lists\":\"view\",\"time\":\"view\"}");
+		let reduced = snapshot(session);
+		equal(js("accessUpdate", two(snapshot(cookie), j_number(12))), j_boolean(0));
+		equal(js("accessUpdate", two(reduced, j_number(11))), j_boolean(0));
+		expect(view(), "items.0.done", j_boolean(1));
+		equal(js("accessUpdate", two(reduced, j_number(12))), j_boolean(1));
+		expect(view(), "items.0.done", j_boolean(0));
+		expect(model_state(), "queue.0.title", 0);
+		expect(model_state(), "queue.0.attempt", frozen);
+		throws("enqueue", three(j_text(path), j_text("PATCH"), done));
+		throws("enqueue", three(j_text("/api/time-entries/start"), j_text("POST"), j_object()));
+		throws("enqueue", three(j_text("/api/shopping-lists"), j_text("POST"), edit));
+		set_rules("{}");
+		equal(js("accessUpdate", two(snapshot(session), j_number(12))), j_boolean(1));
+		expect(view(), "items", j_array());
+		expect(view(), "lists", j_array());
+		expect(model_state(), "queue.0.attempt", frozen);
 		finish_device();
 	}
 	if begin_case("native / device queue confirms dependencies, persists exact retries and isolates accounts") {

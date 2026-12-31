@@ -19,6 +19,7 @@ fn retry_result(entry, client) {
 	}
 	let row = j_parse(mono_sync_receipts_response(entry));
 	let name = mono_sync_receipts_resource(entry);
+	if !resource_allowed(name, 1) { return denied(); }
 	if j_kind(row) != 4 || ident(row) <= 0 { return fail(500, "Invalid saved change."); }
 	let deletion = truth(row, "deleted");
 	let snapshot = 0;
@@ -33,7 +34,7 @@ fn retry_result(entry, client) {
 	// stopped timer may have been reassigned or deleted independently.
 	let stopped = j_get(row, "stopped");
 	if stopped && !raw_visible(name, raw_by_id(name, ident(stopped))) { put(row, "stopped", nothing()); }
-	return row;
+	return redact_links(row);
 }
 
 fn resolve_id(ticket, client, name, value) {
@@ -178,6 +179,7 @@ fn apply_offline_change(op, client, session_id) {
 	if !starts(path, "/api/") { return field_error("path"); }
 	let section = first(split(path + 5, 47));
 	let name = j_string(routes, j_value(section));
+	if mono_sync_mode(sync_resources, name) && !resource_allowed(name, 1) { return denied(); }
 	let ticket = mono_sync_ticket();
 	let decision = mono_sync_prepare(ticket, db, query, sync_resources, user_id(), client, session_id, name, op);
 	if decision == 200 { return retry_result(mono_sync_previous(ticket), client); }
@@ -240,8 +242,33 @@ fn device_key() {
 	return digest(j_encode(identity));
 }
 
+// Drafts may contain values the user can no longer read. Changing access
+// invalidates them without changing the owner of pending offline writes.
+fn access_revision() {
+	let state = j_array();
+	j_add(state, 0, j_number(actor_access));
+	let kind = first(split("shopping_list_members todo_list_members", 32));
+	while kind {
+		let rows = scan(j_value(kind));
+		let roles = j_add(state, 0, j_object());
+		let i = 0;
+		while i < count(rows) {
+			let raw = at(rows, i);
+			if word(raw, 1) == user_id() {
+				let role = word(raw, 2);
+				if m_eq(j_value(kind), "shopping_list_members") { role = role_rank(role); }
+				j_add(roles, m_int(word(raw, 0)), j_number(role));
+			}
+			i = i + 1;
+		}
+		kind = next(kind);
+	}
+	return digest(j_encode(state));
+}
+
 fn device_rows(name, max, fields) {
 	let data = j_array();
+	if !resource_allowed(name, 0) { return data; }
 	let rows = scan(name);
 	let i = count(rows);
 	let used = 0;
@@ -287,12 +314,12 @@ fn device_history(out, key, name, timer) {
 		if !j_get(seen, j_value(part)) {
 			let raw = raw_by_id(name, id);
 			let allowed = 0;
-			if timer { allowed = raw && word(raw, 1) == user_id() && word(raw, 5); }
+			if timer { allowed = raw && word(raw, 1) == user_id() && word(raw, 5) && raw_visible(name, raw); }
 			else { allowed = raw && word(raw, 7) && raw_visible(name, raw); }
 			if allowed {
 				j_add(seen, j_value(part), boolean(1));
 				j_add(retained, 0, j_number(id));
-				j_add(data, 0, record(name, raw));
+				j_add(data, 0, exposed(name, record(name, raw)));
 			}
 		}
 		part = next(part);
@@ -307,6 +334,8 @@ fn offline_snapshot() {
 	let out = j_object();
 	j_add(out, "account", j_text(device_key()));
 	j_add(out, "user", project_fields(viewer, "id username name"));
+	j_add(out, "permissions", access_fields(actor_access));
+	j_add(out, "access_revision", j_text(access_revision()));
 	j_add(out, "lists", device_rows("shoppinglists", 2000, "id name hidden role updated_at"));
 	j_add(out, "items", device_rows("shopping_list_items", 20000, 0));
 	j_add(out, "projects", device_rows("projects", 10000, "id name client_id archived_at color"));
@@ -314,7 +343,7 @@ fn offline_snapshot() {
 	let entries = j_add(out, "entries", j_array());
 	let rows = select_rows("time_entries", 0);
 	let running = running_for(user_id());
-	if running { j_add(entries, 0, record("time_entries", running)); }
+	if running && can("time:read") { j_add(entries, 0, exposed("time_entries", record("time_entries", running))); }
 	let i = 0;
 	let used = 0;
 	let latest_omitted = 0;
@@ -322,7 +351,7 @@ fn offline_snapshot() {
 		let row = item_at(rows, i);
 		if word(row, 1) == user_id() && word(row, 5) {
 			if used < 500 {
-				j_add(entries, 0, record("time_entries", row));
+				j_add(entries, 0, exposed("time_entries", record("time_entries", row)));
 				used = used + 1;
 			} else if !latest_omitted || compare(word(row, 5), latest_omitted) > 0 {
 				// Entries can overlap. A much older start can still contribute

@@ -8,7 +8,7 @@ fn mcp_shortcuts(args) {
 	while i < size_of(rows) {
 		let raw = item_at(rows, i);
 		let project = word(raw, 2);
-		if word(raw, 1) == user_id() && !word(raw_by_id("projects", project), 4) {
+		if can("projects:read") && word(raw, 1) == user_id() && !word(raw_by_id("projects", project), 4) {
 			quick_usage(quick, project, word(raw, 3), word(raw, 4), mcp_duration_ms(word(raw, 4), word(raw, 5)), 0);
 		}
 		i = i + 1;

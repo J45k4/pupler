@@ -13,7 +13,7 @@ global exchanges = 0;
 
 fn grant_scopes(grant) {
 	let user = get("users", j_integer(grant, "user_id"));
-	return effective_scopes(field(grant, "scope"), truth(user, "is_admin"));
+	return account_scopes(user, field(grant, "scope"));
 }
 
 fn mcp_resource() { return m_cat(local_origin(), "/mcp"); }
@@ -217,8 +217,8 @@ fn authorize() {
 	let row = record("oauth_authorizations", raw);
 	if !url_token(id) || authorization_phase(row) != 1 { return bad_consent(); }
 	if !browser_session() { return oauth_redirect(m_cat("/login?connect=", id)); }
-	let available = effective_scopes(field(row, "scope"), admin());
-	if !m_len(available) { return invalid_oauth("invalid_scope", "Only administrators can grant these permissions."); }
+	let available = account_scopes(viewer, field(row, "scope"));
+	if !m_len(available) { return invalid_oauth("invalid_scope", "This account cannot grant the requested permissions."); }
 	let client = find_text("oauth_clients", "id", field(row, "client_id"));
 	if !registered_uri(client, field(row, "redirect_uri")) { return bad_consent(); }
 	let secret = token();
@@ -287,7 +287,7 @@ fn approval() {
 		return oauth_callback(row, 0);
 	}
 	if decision != 2 { return fail(400, "Choose Allow or Cancel."); }
-	let scope = permission_list(field(form, "scope"), field(row, "scope"), admin());
+	let scope = permission_list(field(form, "scope"), account_scopes(viewer, field(row, "scope")), admin());
 	if !scope { return 0; }
 	let code = token();
 	let grant = project_fields(row, "client_id user_id resource");
@@ -436,7 +436,7 @@ fn oauth_request(fd) {
 fn public_connection(row) {
 	let client = find_text("oauth_clients", "id", field(row, "client_id"));
 	let out = project_fields(row, "id created_at last_used_at");
-	j_add(out, "scope", j_text(effective_scopes(field(row, "scope"), admin())));
+	j_add(out, "scope", j_text(account_scopes(viewer, field(row, "scope"))));
 	j_add(out, "client", project_fields(client, "name"));
 	return out;
 }
@@ -464,7 +464,7 @@ fn connections(method, id, body) {
 		status = 204;
 		return nothing();
 	}
-	let scope = permission_list(j_string(body, "scope"), oauth_scopes(), admin());
+	let scope = permission_list(j_string(body, "scope"), account_scopes(viewer, oauth_scopes()), admin());
 	if !scope { return 0; }
 	put(row, "scope", j_text(scope));
 	if !save("oauth_grants", raw, row) { return 0; }

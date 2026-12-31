@@ -1,6 +1,6 @@
 // Bridge for the application's JavaScript modules. The Flexscript runner owns
 // scenarios and assertions. This worker never sees a Pupler login cookie.
-import { deviceModel, deviceReport, fromFields, calendarBounds } from "/device-model.js"
+import { accessUpdate, deviceModel, deviceReport, fromFields, calendarBounds } from "/device-model.js"
 import { savedTimerOptions, timerChoices } from "/timer-picker.js"
 import { selectedRange, calendarLanes } from "/calendar.js"
 import * as policy from "/flexscript/libs/monolith/sync-decisions.js"
@@ -58,6 +58,7 @@ const actions = {
 	},
 	source: () => source,
 	state: () => state,
+	accessUpdate: (snapshot, revision) => model.enqueue(state, accessUpdate, null, { snapshot, revision }),
 	clearError() { delete state.queue[0].error },
 	load(value) { state = value },
 	view: () => model.viewOf(state),

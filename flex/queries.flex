@@ -35,7 +35,7 @@ fn date_column(name) {
 
 // Do not allow querying or ordering by secrets omitted by exposed().
 fn queryable(name, col) {
-	if !j_get(columns(name), col) { return 0; }
+	if !j_get(columns(name), col) || !may_reference(col) { return 0; }
 	return !contains_word("password_hash key_hash credential_id public_key counter config_json credentials_encrypted_json cursor_json params_json result_json error_json error_message", col);
 }
 
@@ -277,19 +277,23 @@ fn with_references(name, row) {
 		let rows = scan("location_points");
 		let i = 0;
 		let n = 0;
-		while i < count(rows) { if word(at(rows, i), 6) == ident(row) { n = n + 1; } i = i + 1; }
+		while i < count(rows) {
+			let raw = at(rows, i);
+			if word(raw, 6) == ident(row) && raw_visible("location_points", raw) { n = n + 1; }
+			i = i + 1;
+		}
 		j_add(counts, "points", j_number(n));
 	}
 	if m_eq(name, "users") || m_eq(name, "jobs") || m_eq(name, "import_schedules") || m_eq(name, "external_integrations") { return data; }
 	let col = first(columns(name));
 	while col {
 		let linked = reference(key(col));
-		if linked && !is_list(linked) && !m_eq(linked, "recipes") {
+		if linked && !is_list(linked) && !m_eq(linked, "recipes") && expand_link(linked) {
 			let id = j_integer(row, key(col));
 			let ref = get(linked, id);
 			let prop = m_slice(key(col), m_len(key(col)) - 3);
 			if m_eq(key(col), "added_by") { prop = "added_by_user"; }
-			if !ref { ref = nothing(); }
+			if !ref || (m_eq(linked, "tracks") && !visible(linked, ref)) { ref = nothing(); }
 			else if m_eq(linked, "users") && m_eq(name, "time_entries") { ref = project_fields(ref, "id name email"); }
 			else if contains_word("users tracks groups", linked) { ref = project_fields(ref, "id name"); }
 			else if m_eq(linked, "ingredients") { ref = project_fields(ref, "id name default_unit"); }
@@ -298,6 +302,7 @@ fn with_references(name, row) {
 				j_add(ref, "picture_file", file_info(j_integer(ref, "picture_file_id")));
 			}
 			else if m_eq(linked, "projects") { ref = with_references(linked, ref); }
+			else { ref = redact_links(ref); }
 			j_add(data, prop, ref);
 		}
 		col = next(col);

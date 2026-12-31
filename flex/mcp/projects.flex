@@ -14,6 +14,7 @@ fn mcp_client_summary(id) {
 }
 
 fn mcp_project_client(row) {
+	redact_links(row);
 	if mcp_can("clients:read") { j_add(row, "client", mcp_client_summary(j_integer(row, "client_id"))); }
 	return row;
 }
@@ -134,7 +135,9 @@ fn mcp_move_links(projects, source, target) {
 	while i < count(rows) && !problem {
 		let raw = at(rows, i);
 		if raw_field(name, raw, col) == source {
+			if !projects && !can("projects:write") { return denied(); }
 			if projects && word(raw, 1) != user_id() && !mcp_require("time:write_all") { return 0; }
+			if projects && !policy_project_move(user_id(), word(raw, 1), admin(), can("time:write")) { return denied(); }
 			let row = record(name, raw);
 			put(row, col, j_number(target));
 			if projects { mcp_save_entry(raw, row); }

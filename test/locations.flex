@@ -55,7 +55,7 @@ fn run_locations() {
 		http("POST", "/api/locations", point, obj("cookie", j_text("")), 401);
 		let created = create("/api/locations", point);
 		let path = path_id("/api/locations", created);
-		create("/api/users", json("{\"name\":\"Other\",\"username\":\"other\",\"password\":\"password\"}"));
+		create("/api/users", json("{\"name\":\"Other\",\"username\":\"other\",\"password\":\"password\",\"access_profile\":\"legacy\"}"));
 		let login = request("POST", "/api/auth/login", json("{\"username\":\"other\",\"password\":\"password\"}"), 0);
 		require_status(login, 200);
 		let set_cookie = j_get(login, "cookie");

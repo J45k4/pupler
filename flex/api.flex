@@ -46,7 +46,11 @@ fn api_account(method, path, subject, params, provided, registry) {
 	if !body { return 0; }
 	if m_eq(path, "/api/auth/session") {
 		let out = j_object();
-		j_add(out, "user", public_user(viewer));
+		j_add(out, "user", user_access_details(viewer));
+		if browser_session() {
+			j_add(out, "account", j_text(device_key()));
+			j_add(out, "access_revision", j_text(access_revision()));
+		}
 		return out;
 	}
 	if m_eq(path, "/api/auth/password") { return change_password(body); }
@@ -127,7 +131,10 @@ fn api_resource(method, path, subject, params, provided, registry) {
 		if m_eq(name, "external_integrations") && m_eq(label, "clockify-options") && !target && read { return clockify_options(id); }
 		if m_eq(name, "users") {
 			if !admin_session() { return denied(); }
-			if m_eq(label, "invite") && !target && m_eq(method, "POST") { return create_invite(id); }
+			if m_eq(label, "invite") && !target && m_eq(method, "POST") {
+				if !only_fields(body, "shared_lists") || !share_on_invite(id, j_get(body, "shared_lists")) { return 0; }
+				return create_invite(id);
+			}
 			if m_eq(label, "passkeys") && !m_eq(method, "POST") { return manage_passkeys(id, j_value(target), method, body); }
 		}
 		if m_eq(label, "picture") || m_eq(label, "pictures") { return pictures(name, id, label, target, method); }

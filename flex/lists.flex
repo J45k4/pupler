@@ -4,8 +4,8 @@ fn save_member(name, list, target, role, raw) {
 	let row = j_object();
 	if raw { row = record(member_table(name), raw); }
 	if shopping(name) {
-		if j_kind(role) != 2 || (!m_eq(j_value(role), "viewer") && !m_eq(j_value(role), "editor")) { return field_error("role"); }
-	} else if j_kind(role) != 1 || (j_value(role) != 1 && j_value(role) != 2) { return field_error("role"); }
+		if j_kind(role) != 2 || !role_rank(j_value(role)) { return field_error("role"); }
+	} else if j_kind(role) != 1 || !todo_rank(j_value(role)) { return field_error("role"); }
 	put(row, list_key(name), j_number(list));
 	put(row, "user_id", j_number(target));
 	put(row, "role", j_new(j_kind(role), j_value(role)));
@@ -14,9 +14,21 @@ fn save_member(name, list, target, role, raw) {
 }
 
 fn own_list(name, id) {
-	let role = j_number(2);
-	if shopping(name) { role = j_text("editor"); }
-	return save_member(name, id, user_id(), role, 0);
+	return save_member(name, id, user_id(), role_value(name, 4), 0);
+}
+
+// All pre-upgrade editors could manage sharing. Preserve that once.
+fn upgrade_list_managers(name) {
+	let rows = scan(member_table(name));
+	let i = 0;
+	while i < count(rows) && !problem {
+		let raw = at(rows, i);
+		if member_rank(name, raw) == 3 {
+			save_member(name, word(raw, 0), word(raw, 1), role_value(name, 4), raw);
+		}
+		i = i + 1;
+	}
+	return !problem;
 }
 
 fn default_list(name, title) {
@@ -78,7 +90,7 @@ fn list_detail(name, id) {
 fn membership(name, id, target, method, body) {
 	let who = member_raw(name, id, user_id());
 	if !who { return missing(); }
-	if !list_access(name, id, user_id(), who, 1) { return denied(); }
+	if !list_access(name, id, user_id(), who, 4) { return denied(); }
 	if m_eq(method, "GET") && !target {
 		let result = j_object();
 		j_add(result, "list_id", j_number(id));
@@ -115,12 +127,52 @@ fn membership(name, id, target, method, body) {
 	return list_detail(name, id);
 }
 
+// Contributors may toggle active items only. Even a PUT or an offline
+// retry cannot change a title, move an item or unarchive it this way.
+fn can_tick(name, row) {
+	if !is_list_item(name) || !row { return 0; }
+	if shopping(name) && m_len(field(row, "removed_at")) { return 0; }
+	if !shopping(name) && j_integer(row, "status") == 3 { return 0; }
+	return list_access(name, list_id(name, row), user_id(), member_for(name, row), 2);
+}
+
+fn tick_only(name, row, body) {
+	let state = j_integer(body, "status");
+	if shopping(name) {
+		state = 0;
+		if j_kind(j_get(body, "done")) == 5 { state = 1 + truth(body, "done"); }
+	}
+	return policy_toggle(can_tick(name, row), j_count(body), state);
+}
+
+fn share_on_invite(id, shares) {
+	if !shares { return 1; }
+	if !admin_session() || user_id() == id { return denied(); }
+	if j_kind(shares) != 3 || j_count(shares) > 200 { return field_error("shared_lists"); }
+	let entry = first(shares);
+	while entry {
+		if !only_fields(entry, "type list_id role") { return 0; }
+		let kind = j_string(entry, "type");
+		let name = "todo_lists";
+		if m_eq(kind, "shopping") { name = "shoppinglists"; }
+		else if !m_eq(kind, "todo") { return field_error("type"); }
+		let list = j_integer(entry, "list_id");
+		let rank = role_rank(j_string(entry, "role"));
+		if !rank || list <= 0 { return field_error("shared_lists"); }
+		if !list_access(name, list, user_id(), member_raw(name, list, user_id()), 4) { return denied(); }
+		if member_raw(name, list, id) { return fail(409, "Already a member."); }
+		if !save_member(name, list, id, role_value(name, rank), 0) { return 0; }
+		entry = next(entry);
+	}
+	return 1;
+}
+
 fn validate_item(name, before, row, body) {
 	if before && j_get(body, list_key(name)) && j_integer(row, list_key(name)) != word(before, 1) {
 		return fail(400, "Items cannot change lists.");
 	}
 	if !visible(name, row) { return missing(); }
-	if !may_edit(name, row) { return denied(); }
+	if !may_edit(name, row) && !(before && tick_only(name, row, body)) { return denied(); }
 	if shopping(name) {
 		if !j_get(row, "done") { return field_error("done"); }
 		let removed = j_get(body, "removed");

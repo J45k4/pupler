@@ -2,15 +2,20 @@ import "monolith/permissions.flex";
 
 global api_routes = 0;
 
-fn api_route(methods, path, guard, handler) {
-	m_assert(web_protect(api_routes, methods, path, guard, "", handler), m_cat("Invalid API route ", path));
+fn scoped_route(methods, path, guard, scopes, handler) {
+	m_assert(web_protect(api_routes, methods, path, guard, scopes, handler), m_cat("Invalid API route ", path));
 	return 1;
+}
+
+fn api_route(methods, path, guard, handler) {
+	return scoped_route(methods, path, guard, "", handler);
 }
 
 // The same registration protects JSON requests and the destination of a
 // browser form. OAuth/MCP has a separate credential and scope dispatcher.
 fn init_api_routes() {
-	api_routes = web_permissions("");
+	api_routes = web_permissions(access_scopes());
+	access_index = web_scope_index(api_routes);
 	let public = native_callback(api_public);
 	api_route("POST", "/api/auth/setup", "public", public);
 	api_route("POST", "/api/auth/login", "public", public);
@@ -38,11 +43,12 @@ fn init_api_routes() {
 	api_route("GET", "/api/jobs/events", "admin-browser", native_callback(api_job_stream));
 	api_route("GET HEAD", "/api/offline/snapshot", "browser", operation);
 	api_route("GET POST", "/api/offline/sync", "login", operation);
-	api_route("GET HEAD", "/api/spending", "login", operation);
-	api_route("GET HEAD", "/api/product-stats", "login", operation);
-	api_route("GET HEAD", "/api/time-report", "login", operation);
-	api_route("GET HEAD PUT DELETE", "/api/time-quick-actions", "login", operation);
-	api_route("POST", "/api/time-entries/start", "login", operation);
+	scoped_route("GET HEAD", "/api/spending", "login", "spending:read receipts:read", operation);
+	scoped_route("GET HEAD", "/api/product-stats", "login", "products:read receipts:read spending:read inventory:read", operation);
+	scoped_route("GET HEAD", "/api/time-report", "login", "time:read", operation);
+	scoped_route("GET HEAD", "/api/time-quick-actions", "login", "time:read", operation);
+	scoped_route("PUT DELETE", "/api/time-quick-actions", "login", "time:write", operation);
+	scoped_route("POST", "/api/time-entries/start", "login", "time:write", operation);
 	api_route("POST", "/api/external-integrations/clockify", "admin-browser", operation);
 
 	let resource_handler = native_callback(api_resource);
@@ -52,20 +58,27 @@ fn init_api_routes() {
 		let guard = resource_info(name, "guard");
 		let path = m_cat("/api/", key(route));
 		let item = m_cat(path, "/:id");
-		api_route("GET HEAD", path, guard, resource_handler);
-		api_route("GET HEAD", item, guard, resource_handler);
+		let read = resource_info(name, "read");
+		let write = resource_info(name, "write");
+		scoped_route("GET HEAD", path, guard, read, resource_handler);
+		scoped_route("GET HEAD", item, guard, read, resource_handler);
 		if !m_eq(name, "jobs") {
-			if !m_eq(name, "external_integrations") { api_route("POST", path, guard, resource_handler); }
-			api_route("PATCH PUT DELETE", item, guard, resource_handler);
+			if !m_eq(name, "external_integrations") { scoped_route("POST", path, guard, write, resource_handler); }
+			scoped_route("PATCH PUT DELETE", item, guard, write, resource_handler);
 		}
-		if has_picture(name) { api_route("GET HEAD POST DELETE", m_cat(item, "/picture"), guard, resource_handler); }
+		if has_picture(name) {
+			scoped_route("GET HEAD", m_cat(item, "/picture"), guard, read, resource_handler);
+			scoped_route("POST DELETE", m_cat(item, "/picture"), guard, write, resource_handler);
+		}
 		if has_gallery(name) {
-			api_route("GET HEAD POST", m_cat(item, "/pictures"), guard, resource_handler);
-			api_route("GET HEAD DELETE", m_cat(item, "/pictures/:id"), guard, resource_handler);
+			scoped_route("GET HEAD", m_cat(item, "/pictures"), guard, read, resource_handler);
+			scoped_route("POST", m_cat(item, "/pictures"), guard, write, resource_handler);
+			scoped_route("GET HEAD", m_cat(item, "/pictures/:id"), guard, read, resource_handler);
+			scoped_route("DELETE", m_cat(item, "/pictures/:id"), guard, write, resource_handler);
 		}
 		if is_list(name) {
-			api_route("GET POST", m_cat(item, "/members"), guard, resource_handler);
-			api_route("PATCH DELETE", m_cat(item, "/members/:id"), guard, resource_handler);
+			scoped_route("GET POST", m_cat(item, "/members"), guard, write, resource_handler);
+			scoped_route("PATCH DELETE", m_cat(item, "/members/:id"), guard, write, resource_handler);
 		}
 		route = next(route);
 	}
@@ -74,14 +87,14 @@ fn init_api_routes() {
 	api_route("DELETE", "/api/users/:id/passkeys/:id", "admin-browser", resource_handler);
 	api_route("GET HEAD", "/api/external-integrations/:id/clockify-options", "admin-browser", resource_handler);
 	api_route("POST", "/api/import-schedules/:id/run", "admin-browser", resource_handler);
-	api_route("POST", "/api/time-entries/:id/stop", "login", resource_handler);
-	api_route("POST", "/api/projects/:id/merge", "login", resource_handler);
+	scoped_route("POST", "/api/time-entries/:id/stop", "login", "time:write", resource_handler);
+	scoped_route("POST", "/api/projects/:id/merge", "login", "projects:write", resource_handler);
 	return 1;
 }
 
 fn api_subject() {
 	if !viewer { return 0; }
-	return web_subject(api_routes, user_id(), session, api_key, admin(), "");
+	return web_bind_subject(m_take(40), api_routes, user_id(), session, api_key, admin(), actor_access);
 }
 
 fn api_visible(method, path) {

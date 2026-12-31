@@ -927,7 +927,7 @@ fn run_api() {
 		);
 		check(!member_of(j_get(candidates, "users"), "id", j_get(alice, "id")), "Unexpected membership");
 		http("GET", m_cat(list_path, "/members"), 0, carol_auth, 404);
-		let role = j_first(json("[0,3,1.5,\"viewer\",\"editor\",\"1\",\"2\",true,null]"));
+		let role = j_first(json("[0,5,1.5,\"viewer\",\"editor\",\"1\",\"2\",true,null]"));
 		while role {
 			http("POST", m_cat(list_path, "/members"), pair("username", j_text("todo-bob"), "role", role), alice_auth, 400);
 			role = j_next(role);
@@ -940,7 +940,7 @@ fn run_api() {
 			"Unexpected membership"
 		);
 		expect(http("GET", "/api/todo-lists", 0, bob_auth, 200), "0.role", j_number(1));
-		role = j_first(json("[0,3,1.5,\"viewer\",\"editor\",\"1\",\"2\",true,null]"));
+		role = j_first(json("[0,5,1.5,\"viewer\",\"editor\",\"1\",\"2\",true,null]"));
 		while role {
 			http("PATCH", h_cat3(list_path, "/members/", ref_id(bob)), obj("role", role), alice_auth, 400);
 			role = j_next(role);

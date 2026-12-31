@@ -29,6 +29,7 @@ A default import requires a new sign-in, replacement API keys and OAuth reconnec
 - [Deployment, migration, backups and recovery](docs/deployment.md)
 - [Linux user service](service/README.md)
 - [CLI](docs/cli.md), [API keys and Puplerbar](docs/api-keys.md)
+- [User access, invitations and list sharing](docs/access.md)
 - [MCP tools and permissions](docs/mcp.md)
 - [Offline changes and conflicts](docs/offline.md)
 - [Tests and proofs](docs/testing.md) and [release checks](docs/deployment-readiness.md)

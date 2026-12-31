@@ -108,6 +108,7 @@ fn mcp_breakdown(out, groups, total, full) {
 		let id = j_integer(group, "group_id");
 		let raw = raw_by_id("projects", id);
 		let client_id = word(raw, 1);
+		if !can("clients:read") { client_id = 0; }
 		let project = j_add(projects, 0, mcp_group_result(group, total, full));
 		j_add(project, "project_id", nullable_id(id));
 		j_add(project, "client_id", nullable_id(client_id));
@@ -161,6 +162,7 @@ fn mcp_totals(out, entries, from, to, full, quota) {
 		let ms = mcp_clip_ms(info, from, to);
 		if ms {
 			let id = word(load64(info), 2);
+			if !can("projects:read") { id = 0; }
 			let group = group_by(by_project, m_int(id));
 			if !first(group) {
 				store64(quota, load64(quota) + 1);

@@ -1,9 +1,10 @@
-import { calendarBounds, deviceReport, eligible, fromFields, viewOf } from "./device-model.js"
-import { deactivate, discard, readState, refreshSnapshot, retry, save, start, sync } from "./device-store.js"
+import { calendarBounds, deviceAccess, deviceReport, eligible, fromFields, viewOf } from "./offline/device-model.js"
+import { deactivate, discard, readState, refreshSnapshot, retry, save, start, sync } from "./offline/device-store.js"
 import { mountTimerPicker, savedTimerOptions } from "./timer-picker.js"
 
 const device = document.querySelector("#device")
-const account = document.querySelector("[data-account]")?.dataset.account
+let account = document.querySelector("[data-account]")?.dataset.account
+let deviceRevision
 const status = document.querySelector("#device-status")
 const panel = document.querySelector("#device-view")
 const message = document.querySelector("#message")
@@ -128,7 +129,7 @@ function mountOnlineTimer() {
 			if (response?.ok) return response.json()
 			if (response || signal.aborted) throw new Error("Search unavailable")
 		}
-		if (!state || state.snapshot.account !== account) throw new Error("No saved data")
+		if (!state || state.snapshot.account !== account || !sameAccess()) throw new Error("No saved data")
 		return savedTimerOptions(viewOf(state), query)
 	})
 }
@@ -174,27 +175,30 @@ function timeForm(parent, data, entry) {
 }
 
 function timerPage(data) {
+	const edit = deviceAccess(data, "time") === "edit"
 	const running = data.entries.find(row => !row.ended_at)
 	const card = element(panel, "section", "card timer" + (running ? " running" : ""))
 	const name = row => data.projects.find(p => p.id === row.project_id)?.name ?? "Choose a project"
 	element(card, "h2", "", running ? "Running" : "Timer")
 	const elapsed = element(card, "div", "elapsed", "00:00:00")
 	if (running) elapsed.dataset.timer = running.started_at
-	if (!running) timeForm(card, data)
-	else if (editing === running.id) timeForm(card, data, running)
+	if (!running) {
+		if (edit) timeForm(card, data)
+		else element(card, "small", "muted", "View only")
+	} else if (edit && editing === running.id) timeForm(card, data, running)
 	else {
 		element(card, "strong", "", name(running))
 		element(card, "span", "muted", running.description)
 		const actions = element(card, "div", "actions")
-		if (running.project_id) button(actions, "Stop timer", () => save("/api/time-entries/" + running.id + "/stop", "POST", {}), "primary")
-		button(actions, "Edit", () => { editing = running.id; render() })
+		if (edit && running.project_id) button(actions, "Stop timer", () => save("/api/time-entries/" + running.id + "/stop", "POST", {}), "primary")
+		if (edit) button(actions, "Edit", () => { editing = running.id; render() })
 	}
 	const history = element(panel, "section", "card")
 	const heading = element(history, "div", "card-heading")
 	element(heading, "h2", "", "Recent entries")
-	button(heading, "+ Entry", () => { editing = null; creating = true; render() })
+	if (edit) button(heading, "+ Entry", () => { editing = null; creating = true; render() })
 	const entries = data.entries.filter(row => row.ended_at).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))
-	if (creating) {
+	if (edit && creating) {
 		const params = new URLSearchParams(location.search)
 		const now = Math.floor(Date.now() / 60000) * 60000
 		const instant = (name, fallback) => {
@@ -202,7 +206,7 @@ function timerPage(data) {
 			return new Date(Number.isFinite(stamp) ? stamp : fallback).toISOString()
 		}
 		timeForm(history, data, { started_at: instant("started_at", now - 3600000), ended_at: instant("ended_at", now) })
-	} else if (editing && editing !== running?.id) {
+	} else if (edit && editing && editing !== running?.id) {
 		const selected = entries.find(row => row.id === editing)
 		if (selected) timeForm(history, data, selected)
 		else element(history, "p", "device-error", "This entry is outside the saved history. Open it online to refresh.")
@@ -212,13 +216,13 @@ function timerPage(data) {
 	const total = entries.reduce((sum, row) => sum + Math.max(0, Math.min(Date.now(), Date.parse(row.ended_at)) - Math.max(+day, Date.parse(row.started_at))), 0)
 	element(history, "small", "muted", "Finished today · " + duration(total))
 	for (const row of entries.slice(0, expanded)) {
-		if (row.id === editing) continue
+		if (edit && row.id === editing) continue
 		const line = element(history, "div", "record")
 		const info = element(line, "div", "row-main")
 		element(info, "strong", "", name(row))
 		element(info, "small", "muted", [dateTime(row.started_at), row.description].filter(Boolean).join(" · "))
 		element(line, "span", "number", duration(Date.parse(row.ended_at) - Date.parse(row.started_at)))
-		button(line, "Edit", () => {
+		if (edit) button(line, "Edit", () => {
 			creating = false
 			editing = row.id
 			render()
@@ -291,7 +295,7 @@ function reportPanel(parent, data, report, bounds, daily) {
 		element(info, "strong", "", name)
 		element(info, "small", "muted", [dateTime(row.started_at), row.description, !row.ended_at && "Running"].filter(Boolean).join(" · "))
 		element(line, "span", "number", duration(seconds * 1000))
-		if (device) button(line, "Edit", () => { editing = row.id; render() })
+		if (device && deviceAccess(data, "time") === "edit") button(line, "Edit", () => { editing = row.id; render() })
 	}
 }
 
@@ -315,7 +319,7 @@ function pendingReport() {
 	if (!online) return
 	document.getElementById("device-report")?.remove()
 	online.hidden = false
-	if (!state?.queue.some(change => change.path.startsWith("/api/time-entries"))) return
+	if (!sameAccess() || !state?.queue.some(change => change.path.startsWith("/api/time-entries"))) return
 	const owner = Number(online.dataset.reportOwner)
 	if (owner !== -1 && owner !== state.snapshot.user.id) return
 	const data = viewOf(state)
@@ -339,15 +343,18 @@ function pendingReport() {
 function shoppingPage(data) {
 	const head = element(panel, "section", "card")
 	element(head, "h2", "", "Shopping lists")
-	const create = element(head, "form", "inline")
-	const title = field(create, "New list name")
-	title.required = true
-	element(create, "button", "primary", "+ List")
-	handler(create, "submit", async () => {
-		const entry = await save("/api/shopping-lists", "POST", { name: title.value.trim() })
-		currentList = entry.local_id
-		render()
-	})
+	const writable = deviceAccess(data, "shopping_lists") === "edit"
+	if (writable) {
+		const create = element(head, "form", "inline")
+		const title = field(create, "New list name")
+		title.required = true
+		element(create, "button", "primary", "+ List")
+		handler(create, "submit", async () => {
+			const entry = await save("/api/shopping-lists", "POST", { name: title.value.trim() })
+			currentList = entry.local_id
+			render()
+		})
+	}
 	if (!data.lists.length) return
 	const pick = element(head, "select")
 	pick.setAttribute("aria-label", "Shopping list")
@@ -356,7 +363,8 @@ function shoppingPage(data) {
 	for (const row of data.lists) pick.add(new Option(row.name + (row.hidden ? " · hidden" : ""), row.id, false, row.id === list.id))
 	pick.onchange = () => { currentList = Number(pick.value); render() }
 	const card = element(panel, "section", "card")
-	const edit = list.role === "editor"
+	const edit = writable && (list.role === "manager" || list.role === "editor")
+	const tick = writable && (edit || list.role === "contributor")
 	element(card, "h2", "", list.name)
 	if (edit) {
 		const form = element(card, "form", "quick-add")
@@ -374,7 +382,7 @@ function shoppingPage(data) {
 			render()
 			panel.querySelector(".quick-add input")?.focus()
 		})
-	} else element(card, "p", "muted", "View only")
+	} else element(card, "p", "muted", tick ? "Check and uncheck items" : "View only")
 	const items = data.items.filter(item => item.shopping_list_id === list.id)
 	const group = item => item.removed_at ? "Removed" : item.done ? "Bought" : "To buy"
 	for (const label of ["To buy", "Bought", "Removed"]) {
@@ -384,7 +392,7 @@ function shoppingPage(data) {
 		for (const row of rows) {
 			const line = element(card, "div", row.done ? "list-item done" : "list-item")
 			const update = body => save("/api/shopping-list-items/" + row.id, "PATCH", body)
-			if (edit && !row.removed_at) {
+			if (tick && !row.removed_at) {
 				const done = element(line, "input")
 				done.type = "checkbox"
 				done.checked = row.done
@@ -432,24 +440,46 @@ function render() {
 	updateStatus()
 	if (!device) { pendingReport(); return }
 	panel.replaceChildren()
+	device.querySelector(".tabs").hidden = !state || !sameAccess()
+	if (state && !sameAccess()) {
+		status.textContent = "Refreshing access…"
+		return
+	}
 	if (!state) {
 		status.textContent = "Sign in online to prepare a device copy."
 		element(status, "a", "text-link", "Sign in").href = "/login"
 		return
 	}
+	const time = deviceAccess(state.snapshot, "time") !== "none"
+	const shopping = deviceAccess(state.snapshot, "shopping_lists") !== "none"
+	let page = section()
+	if (page !== "pending" && !(page === "shopping" ? shopping : time)) page = time ? "timer" : shopping ? "shopping" : "pending"
 	for (const tab of device.querySelectorAll(".tabs a")) {
-		if (tab.hash === "#" + (section() === "monthly" ? "reports" : section())) tab.setAttribute("aria-current", "page")
+		tab.hidden = tab.hash === "#shopping" ? !shopping : tab.hash !== "#pending" && !time
+		if (tab.hash === "#" + (page === "monthly" ? "reports" : page)) tab.setAttribute("aria-current", "page")
 		else tab.removeAttribute("aria-current")
 	}
-	if (section() === "pending") pendingPage()
-	else if (section() === "shopping") shoppingPage(viewOf(state))
-	else if (section() === "reports" || section() === "monthly") reportsPage(viewOf(state))
+	if (page === "pending") pendingPage()
+	else if (page === "shopping") shoppingPage(viewOf(state))
+	else if (page === "reports" || page === "monthly") reportsPage(viewOf(state))
 	else timerPage(viewOf(state))
 }
 
+function sameAccess() {
+	const expected = device ? deviceRevision : document.querySelector("[data-account]")?.dataset.access
+	return (!account || state?.snapshot.account === account) && (!expected || state?.snapshot.access_revision === expected)
+}
+
 function receive(next) {
+	const changed = state && (state.snapshot.account !== next?.snapshot.account ||
+		state.snapshot.access_revision !== next?.snapshot.access_revision)
 	state = next
-	if (device && state && document.activeElement?.closest("#device-view form") && !document.activeElement?.closest("form[data-busy]")) updateStatus()
+	if (changed) {
+		editing = null
+		creating = false
+		currentList = null
+	}
+	if (!changed && device && state && document.activeElement?.closest("#device-view form") && !document.activeElement?.closest("form[data-busy]")) updateStatus()
 	else render()
 }
 
@@ -459,7 +489,7 @@ async function submit(form, fields) {
 	const { action, method } = form.dataset
 	if (!eligible(action, method)) return false
 	if (!state && navigator.onLine) await ready
-	if (!state) return false
+	if (!state || !sameAccess()) return false
 	const body = fromFields(fields)
 	if ("user_id" in body && body.user_id !== state.snapshot.user.id) return false
 	if (method === "DELETE" && navigator.onLine) return false
@@ -484,7 +514,44 @@ function refresh() {
 	mountOnlineTimer()
 	updateStatus()
 	pendingReport()
-	if (!state?.queue.length && navigator.onLine) void refreshSnapshot()?.catch(() => {})
+	if (navigator.onLine) void refreshSnapshot(document.querySelector("[data-account]")?.dataset.access).catch(() => {})
+}
+
+// Unlike the signed-in pages the cached shell has no account in its HTML.
+// Check the browser session before opening an IndexedDB copy. A network
+// failure still permits the last active user to work offline.
+async function deviceSession() {
+	if (!navigator.onLine) return true
+	const response = await fetch("/api/auth/session", { cache: "no-store", signal: AbortSignal.timeout(6000) }).catch(() => null)
+	if (!response || response.status >= 500) return true
+	const current = response.ok ? await response.json() : null
+	if (!current?.account || (account && account !== current.account)) {
+		await deactivate()
+		if (current?.account) location.replace("/")
+		else receive(null)
+		return false
+	}
+	account = current.account
+	deviceRevision = current.access_revision
+	if (state && !sameAccess()) render()
+	return true
+}
+
+let checking = false
+let requested = false
+async function refreshDevice() {
+	requested = true
+	if (checking || document.hidden) return
+	checking = true
+	try {
+		while (requested) {
+			requested = false
+			if (!await deviceSession()) return
+			await refreshSnapshot(deviceRevision)
+		}
+	} catch (error) {
+		if (state && !sameAccess()) showError(error)
+	} finally { checking = false }
 }
 
 async function boot() {
@@ -497,13 +564,25 @@ async function boot() {
 		navigator.serviceWorker.register("/service-worker.js", { updateViaCache: "none" }).catch(showError)
 	}
 	if (device) {
+		if (!await deviceSession()) return
 		setInterval(tick, 1000)
 		window.addEventListener("hashchange", () => { editing = null; creating = false; render() })
 	}
 	window.addEventListener("online", updateStatus)
 	window.addEventListener("offline", updateStatus)
 	await start(account, receive)
+	if (device && state) account ??= state.snapshot.account
 	if (!state) render()
+	if (!device && !sameAccess()) refresh()
+	// The offline shell has no server-rendered page or client.js listener.
+	if (device) {
+		const events = new EventSource("/events")
+		events.onmessage = refreshDevice
+		events.onerror = () => { if (events.readyState === EventSource.CLOSED) void refreshDevice() }
+		window.addEventListener("online", refreshDevice)
+		document.addEventListener("visibilitychange", refreshDevice)
+		if (!sameAccess()) await refreshDevice()
+	}
 }
 
 ready = boot().catch(error => {

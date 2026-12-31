@@ -8,12 +8,39 @@ fn policy_time_visible(actor, owner, is_admin) {
 	return web_require_owner(actor, owner) || web_require_admin(actor, is_admin);
 }
 
-// Both kinds of list use 1 for a viewer and 2 for an editor here. A viewer
-// can also change their own hidden flag, which is not a shared edit.
-fn policy_list(actor, list, member, member_list, role, edit) {
-	let required = 1;
-	if edit { required = 2; }
-	return web_require_acl(actor, list, member, member_list, role, required, 2);
+// Scope names are decoded before entering the policy. Only the admin flag
+// can grant team time, even if a stored profile contains those bits.
+fn policy_account(actor, is_admin, grants, all) {
+	if !web_require_login(actor) || all <= 0 { return 0; }
+	if is_admin == 1 { return all; }
+	if grants < 0 || (grants & ~all) { return 0; }
+	return grants & ~0x30000;
+}
+
+// Both wire formats normalize to viewer, contributor, editor and manager.
+// The account must also allow the operation, including for a list manager.
+fn policy_list(actor, list, member, member_list, rank, required, allowed) {
+	return allowed && web_require_acl(actor, list, member, member_list, rank, required, 4);
+}
+
+// Normalize an explicit toggle to 1 (open) or 2 (done). Zero means that
+// the request did not specify a valid toggle.
+fn policy_toggle(eligible, fields, state) {
+	return eligible && fields == 1 && (state == 1 || state == 2);
+}
+
+fn policy_location(actor, owner, is_admin, shared, edit) {
+	if !edit && shared { return web_require_login(actor); }
+	return web_require_admin(actor, is_admin) || web_require_owner(actor, owner);
+}
+
+fn policy_delegated(grant, account, is_admin) {
+	if account < 0 { return 0; }
+	return policy_effective(grant, is_admin) & account;
+}
+
+fn policy_project_move(actor, owner, is_admin, can_write_time) {
+	return can_write_time && policy_time_visible(actor, owner, is_admin);
 }
 
 fn policy_connection(session, actor, owner, revoked) {

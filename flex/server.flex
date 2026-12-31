@@ -11,6 +11,7 @@ fn app_init(path) {
 	init_passkeys();
 	init_resources();
 	init_api_routes();
+	if !init_access() { m_print(2, m_cat(problem, "\n")); return 1; }
 	init_updates();
 	init_mcp();
 	if !init_offline() { m_print(2, m_cat(problem, "\n")); return 1; }
@@ -50,8 +51,10 @@ fn app_request(fd) {
 		if m_eq(web_path, "/client.js") { return asset(fd, client_js); }
 		if m_eq(web_path, "/device.js") { return asset(fd, device_js); }
 		if m_eq(web_path, "/timer-picker.js") { return asset(fd, timer_picker_js); }
-		if m_eq(web_path, "/device-store.js") { return asset(fd, device_store); }
-		if m_eq(web_path, "/device-model.js") { return asset(fd, device_model); }
+		// Old workers serve the root-level modules from cache. Keep those
+		// URLs valid, and load the permission-aware pair together on upgrade.
+		if m_eq(web_path, "/offline/device-store.js") || m_eq(web_path, "/device-store.js") { return asset(fd, device_store); }
+		if m_eq(web_path, "/offline/device-model.js") || m_eq(web_path, "/device-model.js") { return asset(fd, device_model); }
 		if m_eq(web_path, "/flexscript/libs/monolith/sync.js") { return asset(fd, sync_model); }
 		if m_eq(web_path, "/flexscript/libs/monolith/sync-store.js") { return asset(fd, sync_store); }
 		if m_eq(web_path, "/flexscript/libs/monolith/sync-decisions.js") { return asset(fd, sync_decisions); }
@@ -62,6 +65,7 @@ fn app_request(fd) {
 	let write = !reading();
 	if !db_start(write || web_cookie || authorization || m_eq(web_path, "/oauth/authorize")) { return error_reply(fd, 500, "Storage unavailable."); }
 	authenticate(web_cookie, authorization);
+	load_access();
 	if problem { db_end(); return error_reply(fd, status, problem); }
 	if web_prefix("/oauth/") || web_prefix("/.well-known/") { return oauth_request(fd); }
 	if m_eq(web_path, "/mcp") || web_prefix("/mcp/uploads/") { return mcp_request(fd); }

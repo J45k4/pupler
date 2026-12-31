@@ -77,9 +77,11 @@ Create a named todo list, then use its ID when adding or listing todos.
 ```
 
 New lists are private to their creator. Share a card from the Todos page to give
-someone viewer or editor access. Hiding a card only affects your own view.
+someone a [list role](access.md#sharing-lists-and-inviting-users). Hiding a card
+only affects your own view.
 
-Todo-list membership roles are integers. Use `1` for viewer and `2` for editor.
+Todo-list membership roles are integers. Use `1` for Viewer, `2` for Editor,
+`3` for Contributor and `4` for Manager. The codes preserve compatibility with older clients.
 Supply an explicit list ID when creating a todo.
 
 ## Puplerbar

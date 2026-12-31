@@ -2,8 +2,7 @@ import "collections.flex";
 
 fn mcp_todo_role(row) {
 	if !row { return 0; }
-	let role = "viewer";
-	if j_integer(row, "role") == 2 { role = "editor"; }
+	let role = role_name(todo_rank(j_integer(row, "role")));
 	put(row, "role", j_text(role));
 	return row;
 }
@@ -62,7 +61,13 @@ fn mcp_write_todo(id, list, changes) {
 		j_add(row, "todo_list_id", j_number(list));
 	}
 	if !visible("todos", row) { return fail(404, "Todo not found"); }
-	if !may_edit("todos", row) { return fail(403, "Editor access required"); }
+	if !may_edit("todos", row) {
+		let state = 0;
+		if j_get(changes, "status") { state = mcp_todo_state(field(changes, "status")); }
+		if !id || !policy_toggle(can_tick("todos", row), j_count(changes), state) {
+			return fail(403, "Editor access required");
+		}
+	}
 	let previous = j_integer(row, "status");
 	let item = first(changes);
 	while item {
@@ -95,9 +100,7 @@ fn mcp_todo_members(tool, list, args) {
 	let method = "PATCH";
 	if m_eq(tool, "share_todo_list") { method = "POST"; }
 	let body = project_fields(args, "username");
-	let role = 1;
-	if m_eq(field(args, "role"), "editor") { role = 2; }
-	j_add(body, "role", j_number(role));
+	j_add(body, "role", role_value("todo_lists", role_rank(field(args, "role"))));
 	let row = membership("todo_lists", list, target, method, body);
 	if !row { return 0; }
 	if mcp_can("todos:read") { return mcp_todo_list(row, 0); }

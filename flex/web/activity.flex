@@ -11,7 +11,7 @@ fn list_item(parent, name, row) {
 	let line = box(parent, "list-item");
 	if archived && shopping(name) { attr(line, "data-keep-item", m_int(id)); }
 	if done { ui_class(line, "list-item done"); }
-	if can_edit && !archived {
+	if can_tick(name, row) {
 		let f = form(line, path, "PATCH", "inline");
 		let label = m_cat("Complete ", record_title(name, row));
 		let col = "status";
@@ -63,7 +63,9 @@ fn list_panel(parent, name, list, preview) {
 	let card = node(parent, "section", "card list-card", 0);
 	let heading = card_heading(card, field(list, "name"), path);
 	if !preview {
-		if may_edit(name, list) { quick_add(card, items, id); }
+		let member = member_for(name, list);
+		if list_access(name, id, user_id(), member, 3) { quick_add(card, items, id); }
+		else if list_access(name, id, user_id(), member, 2) { note(card, "Check and uncheck items"); }
 		else { note(card, "View only"); }
 	}
 	let rows = scan(items);
@@ -109,16 +111,20 @@ fn list_panel(parent, name, list, preview) {
 		if shopping(name) { done_filter = "&done=true"; archive_filter = "&removed=true"; done_text = " bought"; archive_text = " removed"; }
 		link(foot, m_cat(m_int(complete), done_text), m_cat(dest, done_filter), "muted");
 		link(foot, m_cat(m_int(removed), archive_text), m_cat(dest, archive_filter), "muted");
-		link(foot, "Manage", path, "text-link");
+		let label = "Details";
+		if may_edit(name, list) { label = "Manage"; }
+		link(foot, label, path, "text-link");
 	}
 	return card;
 }
 
 fn lists_page(parent, name) {
 	let head = heading(parent, resource_info(name, "title"));
-	let add = form(head, m_cat("/api", route(name)), "POST", "inline");
-	attr(required(input(add, "name", "text", 0, "New list name")), "data-clear", "");
-	submit(add, "+ List", "primary");
+	if can_add(name) {
+		let add = form(head, m_cat("/api", route(name)), "POST", "inline");
+		attr(required(input(add, "name", "text", 0, "New list name")), "data-clear", "");
+		submit(add, "+ List", "primary");
+	}
 	let rows = select_rows(name, 0);
 	let grid = box(parent, "board");
 	let total = size_of(rows);
@@ -127,14 +133,17 @@ fn lists_page(parent, name) {
 	while i < total && i < page * 6 {
 		let raw = item_at(rows, i);
 		let member = member_raw(name, word(raw, 0), user_id());
-		if word(member, 3) {
+		if word(member, 3) && resource_allowed(name, 1) {
 			let summary = box(grid, "card card-heading");
 			link(summary, word(raw, 1), detail_route(name, word(raw, 0)), "row-title");
 			toggle_action(summary, m_cat("/api", detail_route(name, word(raw, 0))), "hidden", "false", "Show list");
 		} else { list_panel(grid, name, record(name, raw), 0); }
 		i = i + 1;
 	}
-	if !total { empty_state(grid, "Create a list to get started."); }
+	if !total {
+		if can_add(name) { empty_state(grid, "Create a list to get started."); }
+		else { empty_state(grid, "No lists have been shared with you."); }
+	}
 	pager(parent, total, page, 6);
 	return grid;
 }
@@ -146,48 +155,43 @@ fn manage_list(parent, name, row) {
 	let hide = "true";
 	let text = "Hide from board";
 	if truth(detail, "hidden") { hide = "false"; text = "Show on board"; }
-	toggle_action(card_heading(card, "Sharing", 0), path, "hidden", hide, text);
-	let editor = may_edit(name, row);
+	let top = card_heading(card, "Sharing", 0);
+	if resource_allowed(name, 1) { toggle_action(top, path, "hidden", hide, text); }
+	let manager = may_edit(name, row);
+	role_help(card);
 	let members = j_get(detail, "members");
 	let total = array_len(members);
 	let page = page_number(total, 20);
 	let member = page_first(members, page, 20);
 	let seen = 0;
 	while member && seen < 20 {
-		let line = box(card, "list-item");
+		let line = box(card, "list-item list-member");
 		let id = j_integer(member, "user_id");
 		node(line, "strong", "row-main", field(j_get(member, "user"), "name"));
-		let role = field(member, "role");
-		let next_role = "viewer";
-		let current = "Editor";
-		let change_role = "Make viewer";
-		if !shopping(name) { next_role = "1"; }
-		if m_eq(role, "1") || m_eq(role, "viewer") {
-			next_role = "editor";
-			if !shopping(name) { next_role = "2"; }
-			current = "Viewer";
-			change_role = "Make editor";
-		}
-		node(line, "small", "muted", current);
-		if editor && id != user_id() {
+		let rank = member_rank(name, member_raw(name, ident(row), id));
+		if manager && id != user_id() {
 			let url = m_cat(path, m_cat("/members/", m_int(id)));
-			toggle_action(line, url, "role", next_role, change_role);
+			let change = form(line, url, "PATCH", "inline role-edit");
+			role_selector(change, name, "role", rank);
+			submit(change, "Save", "quiet small");
 			action(line, url, "DELETE", "Remove", "danger small");
-		}
+		} else { node(line, "small", "muted", role_label(rank)); }
 		member = next(member);
 		seen = seen + 1;
 	}
 	pager(card, total, page, 20);
-	if editor {
+	if manager {
 		let f = form(card, m_cat(path, "/members"), "POST", "inline");
 		attr(required(input(f, "username", "text", 0, "Username")), "data-clear", "");
-		let role = attr(node(f, "select", 0, 0), "name", "role");
-		attr(role, "aria-label", "Access");
-		if shopping(name) { option(role, "viewer", "Viewer", 1); option(role, "editor", "Editor", 0); }
-		else { option(role, "1", "Viewer", 1); option(role, "2", "Editor", 0); }
+		role_selector(f, name, "role", 1);
 		submit(f, "Share", "primary");
 	}
 	return card;
+}
+
+fn entry_project(row) {
+	if !can("projects:read") { return 0; }
+	return get("projects", j_integer(row, "project_id"));
 }
 
 fn timer_panel(parent) {
@@ -202,11 +206,13 @@ fn timer_panel(parent) {
 		let started = field(row, "started_at");
 		ui_text(elapsed, duration(wall_ms() - instant(started)));
 		attr(elapsed, "data-timer", started);
-		let project = get("projects", j_integer(row, "project_id"));
-		let text = "Choose a project to stop";
+		let project = entry_project(row);
+		let text = "Running timer";
+		if can("time:write") { text = "Choose a project to stop"; }
 		if project { text = field(project, "name"); }
 		link(card, text, detail_route("time_entries", ident(row)), "row-title");
 		if m_len(field(row, "description")) { note(card, field(row, "description")); }
+		if !can("time:write") { moment(card, started, "datetime"); return card; }
 		let controls = box(card, "actions");
 		if project {
 			let path = m_cat("/api", m_cat(detail_route("time_entries", ident(row)), "/stop"));
@@ -214,7 +220,7 @@ fn timer_panel(parent) {
 		}
 		link(controls, "Edit", detail_route("time_entries", ident(row)), "button quiet");
 		moment(controls, started, "datetime");
-	} else {
+	} else if can("time:write") {
 		let f = form(card, "/api/time-entries/start", "POST", "stack");
 		attr(f, "data-timer-start", "");
 		hidden(f, "user_id", m_int(user_id()));
@@ -223,7 +229,7 @@ fn timer_panel(parent) {
 		let controls = box(f, "timer-controls");
 		submit(controls, "Start timer", "primary");
 	}
-	if !count(scan("projects")) { link(card, "+ Create your first project", "/projects/new", "text-link"); }
+	if can("projects:write") && !count(scan("projects")) { link(card, "+ Create your first project", "/projects/new", "text-link"); }
 	return card;
 }
 
@@ -231,7 +237,7 @@ fn time_row(parent, row) {
 	let entry = box(parent, "record");
 	if j_integer(row, "user_id") == user_id() { attr(entry, "data-keep-entry", field(row, "id")); }
 	let main = link(entry, 0, detail_route("time_entries", ident(row)), "row-main");
-	let project = get("projects", j_integer(row, "project_id"));
+	let project = entry_project(row);
 	let text = field(project, "name");
 	if !m_len(text) { text = "No project"; }
 	node(main, "strong", "row-title", text);
@@ -322,7 +328,7 @@ fn time_history(parent, rows) {
 
 fn quick_row(parent, row) {
 	let line = box(parent, "list-item");
-	let project = get("projects", j_integer(row, "project_id"));
+	let project = entry_project(row);
 	let text = field(row, "description");
 	let name = field(project, "name");
 	if !m_len(name) { name = "No project"; }
@@ -345,14 +351,9 @@ fn quick_row(parent, row) {
 	return line;
 }
 
-fn timer_page(parent) {
-	let head = heading(parent, "Timer");
-	link(head, "+ Manual entry", "/time-entries/new", "button primary");
-	let top = box(parent, "board");
-	timer_panel(top);
+fn timer_actions(top, rows) {
 	let actions = box(top, "card");
 	card_heading(actions, "Quick actions", "/projects");
-	let rows = select_rows("time_entries", 0);
 	let all = j_array();
 	let quick = quick_index(all, size_of(rows));
 	let i = 0;
@@ -376,10 +377,20 @@ fn timer_page(parent) {
 		i = i + 1;
 	}
 	pager(actions, total, page, 5);
+	return actions;
+}
+
+fn timer_page(parent) {
+	let head = heading(parent, "Timer");
+	if can("time:write") { link(head, "+ Manual entry", "/time-entries/new", "button primary"); }
+	let top = box(parent, "board");
+	timer_panel(top);
+	let rows = select_rows("time_entries", 0);
+	if can("time:write") { timer_actions(top, rows); }
 	let card = box(parent, "card");
 	card_heading(card, "Recent entries", "/time-entries");
 	let shown = 0;
-	i = 0;
+	let i = 0;
 	while i < size_of(rows) && shown < 12 {
 		let raw = item_at(rows, i);
 		if word(raw, 1) == user_id() && word(raw, 5) { time_row(card, record("time_entries", raw)); shown = shown + 1; }

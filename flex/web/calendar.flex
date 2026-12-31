@@ -84,7 +84,8 @@ fn calendar_entry(parent, raw, day, owner, start, end) {
 	if word(raw, 1) == user_id() { attr(entry, "data-keep-entry", m_int(word(raw, 0))); }
 	attr(entry, "data-start", j_signed(start));
 	attr(entry, "data-end", j_signed(end));
-	let project = raw_by_id("projects", word(raw, 2));
+	let project = 0;
+	if can("projects:read") { project = raw_by_id("projects", word(raw, 2)); }
 	let name = word(project, 2);
 	if !name { name = "No project"; }
 	let text = word(raw, 3);
@@ -137,13 +138,15 @@ fn calendar_week(parent, begin, days, owner, entries) {
 		let query = m_cat("/time-entries/new?week=", m_cat(date_key(day), owner_query(owner)));
 		let start = m_cat("&started_at=", iso(civil_hour(day, 9)));
 		let end = m_cat("&ended_at=", iso(civil_hour(day, 10)));
-		let add = link(head, "+", m_cat(query, m_cat(start, end)), "week-add");
-		attr(add, "aria-label", m_cat("Add entry on ", text));
+		if can("time:write") {
+			let add = link(head, "+", m_cat(query, m_cat(start, end)), "week-add");
+			attr(add, "aria-label", m_cat("Add entry on ", text));
+		}
 		label(head, duration(j_value(value) * 1000));
 		let column = box(columns, "week-day");
 		attr(column, "data-from", j_signed(from));
 		attr(column, "data-to", j_signed(to));
-		attr(column, "data-create", query);
+		if can("time:write") { attr(column, "data-create", query); }
 		if to - from != 86400000 {
 			// A clock change makes the regular hour axis disagree with this
 			// column. Label each actual hour, including both repeated hours.

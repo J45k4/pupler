@@ -105,10 +105,10 @@ fn spending_totals(report, currencies, end_day) {
 }
 
 fn spending_item(bucket, raw, receipt, product, amount, known) {
-	let item = record("receipt_items", raw);
+	let item = exposed("receipt_items", record("receipt_items", raw));
 	j_add(item, "store_name", j_text(word(receipt, 2)));
 	j_add(item, "purchased_at", j_text(word(receipt, 3)));
-	j_add(item, "product_name", j_text(word(product, 2)));
+	j_add(item, "product_name", maybe_text(word(product, 2)));
 	if known { j_add(item, "amount", money(cost_cents(amount))); }
 	else { j_add(item, "amount", nothing()); }
 	j_add(j_get(bucket, "items"), 0, item);
@@ -160,7 +160,8 @@ fn spending_report(details, by_month) {
 			let line = first(group_by(lines, m_int(word(receipt, 0))));
 			while line && !problem {
 				let raw = j_value(line);
-				let product = raw_by_id("products", word(raw, 2));
+				let product = 0;
+				if can("products:read") { product = raw_by_id("products", word(raw, 2)); }
 				let category = trim(word(product, 3));
 				if !m_len(category) { category = "Uncategorized"; }
 				if by_month { category = stamp; }

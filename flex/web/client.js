@@ -182,7 +182,10 @@
 				if (!response.ok) throw new Error("Could not refresh the page.")
 				const page = new DOMParser().parseFromString(await response.text(), "text/html")
 				const incoming = page.querySelector("[data-user]")
-				if (!incoming || incoming.dataset.user !== root().dataset.user) { location.reload(); return }
+				if (!incoming || incoming.dataset.user !== root().dataset.user || incoming.dataset.account !== root().dataset.account) {
+					location.reload()
+					return
+				}
 				if (submitting || dragging) { pending = true; break }
 				prepare(incoming)
 				for (const branch of incoming.querySelectorAll("details[data-branch]")) {
@@ -190,11 +193,12 @@
 					if (previous) branch.open = previous.open
 				}
 				const columns = new Map([...root().querySelectorAll(".receipt-column")].map(c => [c.dataset.dest, c.scrollTop]))
-				const drafts = new Map([...root().querySelectorAll("form[data-draft]")].map(f => [draftKey(f), f]))
+				const sameAccess = incoming.dataset.access === root().dataset.access
+				const drafts = new Map(sameAccess ? [...root().querySelectorAll("form[data-draft]")].map(f => [draftKey(f), f]) : [])
 				const focused = document.activeElement
 				const cursor = focused?.selectionStart
 				// A cleared quick-add field still needs its own list's form after a refresh.
-				if (focused?.hasAttribute("data-keep-focus")) drafts.set(draftKey(focused.form), focused.form)
+				if (sameAccess && focused?.hasAttribute("data-keep-focus")) drafts.set(draftKey(focused.form), focused.form)
 				for (const f of incoming.querySelectorAll("form")) {
 					const draft = drafts.get(draftKey(f))
 					if (!draft) continue
@@ -347,6 +351,19 @@
 	})
 
 	document.addEventListener("change", e => {
+		const field = e.target
+		const mode = field.form?.elements.access_mode
+		if (mode && mode === field) {
+			const full = mode.value === "admin"
+			field.form.querySelector("[data-admin-note]").hidden = !full
+			field.form.querySelector("[data-access-rules]").hidden = full
+			const rules = mode.selectedOptions[0].dataset.rules
+			if (rules) {
+				for (const [name, value] of Object.entries(JSON.parse(rules))) field.form.elements["permission_" + name].value = value
+			}
+		} else if (mode && field.name.startsWith("permission_")) {
+			mode.value = "custom"
+		}
 		if (e.target.name === "year") e.target.form.requestSubmit()
 		if (e.target.name === "project_id") suggestDescriptions(e.target.form?.querySelector("[data-descriptions]"))
 		if (e.target.dataset.toggle) e.target.form.requestSubmit()
@@ -360,6 +377,19 @@
 		if (form.dataset.confirm && !confirm(form.dataset.confirm)) return
 		const fields = new URLSearchParams(new FormData(form))
 		fields.delete("_lookup")
+		// Monolith accepts up to 64 form keys. Send all selected memberships
+		// in one field, using the same structure as the admin API.
+		const shares = []
+		for (const key of [...fields.keys()]) {
+			if (key.startsWith("share_")) {
+				const [, type, id] = key.split("_")
+				const role = fields.get(key)
+				if (role) shares.push({ type, list_id: Number(id), role })
+				fields.delete(key)
+			}
+			if (key.startsWith("permission_") && fields.get("access_mode") !== "custom") fields.delete(key)
+		}
+		if (shares.length) fields.set("shared_lists", JSON.stringify(shares))
 		const check = form.querySelector("[data-toggle]")
 		if (check) fields.set(check.name, check.name === "done" ? String(check.checked) : check.checked ? "2" : "1")
 		if (form.dataset.action === "/filter" || form.dataset.action === "/report") {

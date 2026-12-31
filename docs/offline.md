@@ -10,7 +10,14 @@ Changes appear immediately in the local preview. The timer and shopping
 queues sync independently. Newly created lists receive temporary IDs until
 the server confirms them. A rejected change and its dependents remain queued
 for review. A conflict can mean another device changed the record or a
-list owner changed your access.
+list manager changed your access.
+
+A disconnected browser retains its last saved copy. Online, the device page
+checks the signed-in account before opening that copy and refreshes it when
+[permissions or list roles](access.md) change. This also works with a blocked
+queue. Previously saved item and project labels are dropped from pending changes.
+The queue retains your submitted values and any unconfirmed request for recovery.
+The server checks current access before applying or replaying a change.
 
 ## Recover a queue
 

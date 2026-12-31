@@ -82,7 +82,7 @@ fn login(user, password) {
 	return session;
 }
 fn other_member() {
-	create("/api/users", json("{\"username\":\"other\",\"name\":\"Other\",\"password\":\"A test password!\"}"));
+	create("/api/users", json("{\"username\":\"other\",\"name\":\"Other\",\"password\":\"A test password!\",\"access_profile\":\"legacy\"}"));
 	return login("other", "A test password!");
 }
 
@@ -167,9 +167,14 @@ fn finish_case() {
 	return 0;
 }
 fn new_account(username, password, admin) {
+	return account_with_profile(username, password, admin, 0);
+}
+
+fn account_with_profile(username, password, admin, profile) {
 	let fields = pair("username", j_text(username), "password", j_text(password));
 	add(fields, "name", j_text(username));
 	add(fields, "is_admin", j_boolean(admin));
+	if profile { add(fields, "access_profile", j_text(profile)); }
 	let created = create("/api/users", fields);
 	return pair("id", j_get(created, "id"), "cookie", j_text(login(username, password)));
 }

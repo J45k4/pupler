@@ -14,14 +14,14 @@ fn todo_edit(token, action, list, target) {
 	}
 	return start_request("POST", "/mcp", tool_message(name, args), rpc_headers(token));
 }
-fn only_editor(list) {
+fn only_manager(list) {
 	let members = j_first(j_get(list, "members"));
 	let count = 0;
 	while members {
-		if m_eq(text_at(members, "role"), "editor") { count = count + 1; }
+		if m_eq(text_at(members, "role"), "manager") { count = count + 1; }
 		members = j_next(members);
 	}
-	return check(count == 1, "The list must retain exactly one editor");
+	return check(count == 1, "The list must retain exactly one manager");
 }
 fn exact_update(reply, fields) {
 	let timestamp = text_at(reply, "updated_at");
@@ -264,10 +264,10 @@ fn run_mcp_products_todos() {
 		seeded(0);
 		let token = access(authorize("todos:read todos:write", cookie));
 		let home = mcp_with("create_todo_list", obj("name", j_text("Home")), token);
-		has(home, json("{\"role\":\"editor\",\"hidden\":false}"));
+		has(home, json("{\"role\":\"manager\",\"hidden\":false}"));
 		let list_id = j_get(mcp_with("create_todo_list", obj("name", j_text("Work")), token), "id");
 		let page = mcp_with("list_todo_lists", obj("limit", j_number(1)), token);
-		has(page, pair("next_before_id", list_id, "todo_lists", one(add(json("{\"role\":\"editor\",\"hidden\":false}"), "id", list_id))));
+		has(page, pair("next_before_id", list_id, "todo_lists", one(add(json("{\"role\":\"manager\",\"hidden\":false}"), "id", list_id))));
 		has(
 			mcp_with("list_todo_lists", obj("before_id", j_get(page, "next_before_id")), token),
 			pair("next_before_id", j_nothing(), "todo_lists", one(obj("id", j_get(home, "id"))))
@@ -386,7 +386,7 @@ fn run_mcp_products_todos() {
 		let shared = mcp_with("share_todo_list", add(json("{\"username\":\"guest\",\"role\":\"viewer\"}"), "list_id", list_id), token);
 		matches(
 			shared, "members",
-			two(obj("role", j_text("editor")), add(json("{\"role\":\"viewer\",\"user\":{\"username\":\"guest\"}}"), "user_id", user_id))
+			two(obj("role", j_text("manager")), add(json("{\"role\":\"viewer\",\"user\":{\"username\":\"guest\"}}"), "user_id", user_id))
 		);
 		expect(mcp_with("get_todo", obj("todo_id", todo_id), other), "title", j_text("Secret"));
 		forbidden(reader, "set_todo_list_visibility", pair("list_id", list_id, "hidden", j_boolean(1)), "todos:write");
@@ -408,7 +408,7 @@ fn run_mcp_products_todos() {
 		rejected_result(other, "update_todo", pair("todo_id", todo_id, "changes", obj("title", j_text("No"))));
 		rejected_result(other, "remove_todo_list_member", pair("list_id", list_id, "user_id", j_number(1)));
 		rejected_result(other, "set_todo_list_member_role", add(json("{\"user_id\":1,\"role\":\"viewer\"}"), "list_id", list_id));
-		mcp_with("set_todo_list_member_role", add(pair("role", j_text("editor"), "list_id", list_id), "user_id", user_id), token);
+		mcp_with("set_todo_list_member_role", add(pair("role", j_text("manager"), "list_id", list_id), "user_id", user_id), token);
 		let renamed = mcp_with("rename_todo_list", pair("list_id", list_id, "name", j_text("Shared")), writer);
 		exact_update(renamed, pair("id", list_id, "name", j_text("Shared")));
 		let status = j_first(json("[\"done\",\"done\",\"open\",\"open\"]"));
@@ -425,7 +425,7 @@ fn run_mcp_products_todos() {
 		has(mcp_with("get_todo", obj("todo_id", todo_id), token), json("{\"title\":\"Secret\",\"notes\":\"Sensitive\"}"));
 		finish_case();
 	}
-	if begin_case("mcp-products-todos / MCP rejects malformed todos, duplicate sharing, self edits and racing removal of the last editor") {
+	if begin_case("mcp-products-todos / MCP rejects malformed todos, duplicate sharing, self edits and racing removal of the last manager") {
 		seeded(0);
 		let token = access(authorize("todos:read todos:write", cookie));
 		let writer = access(authorize("todos:write", cookie));
@@ -455,8 +455,8 @@ fn run_mcp_products_todos() {
 			let a = item(actions, 0);
 			let b = item(actions, 1);
 			let id = j_get(mcp_with("create_todo_list", obj("name", j_text("Race")), token), "id");
-			let share = add(json("{\"username\":\"guest\",\"role\":\"editor\"}"), "list_id", id);
-			equal(mcp_with("share_todo_list", share, writer), add(pair("role", j_text("editor"), "list_id", id), "user_id", user_id));
+			let share = add(json("{\"username\":\"guest\",\"role\":\"manager\"}"), "list_id", id);
+			equal(mcp_with("share_todo_list", share, writer), add(pair("role", j_text("manager"), "list_id", id), "user_id", user_id));
 			rejected_result(token, "share_todo_list", share);
 			rejected_result(other, "remove_todo_list_member", pair("list_id", id, "user_id", user_id));
 			let requests = h_vec();
@@ -467,7 +467,7 @@ fn run_mcp_products_todos() {
 			let winner = token;
 			if j_value(at(results, "0.body.result.isError")) { winner = other; }
 			let list = mcp_with("list_todo_list_members", obj("list_id", id), winner);
-			only_editor(list);
+			only_manager(list);
 			actions = j_next(actions);
 		}
 		finish_case();

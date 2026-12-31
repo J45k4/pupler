@@ -228,6 +228,7 @@ fn run_clockify() {
 		expect(get("/api/clients"), "0.name", j_text("Studio"));
 		expect(get("/api/projects"), "0.name", j_text("Launch"));
 		count_is(get("/api/users"), 2);
+		expect(get("/api/users/2"), "access_profile", j_text("guest"));
 		count_is(get("/api/time-entries"), 2);
 		let cursor = json(text_at(get(schedule_path()), "cursor_json"));
 		check(valid_time(text_at(cursor, "last_successful_to")), "Missing successful import cursor");

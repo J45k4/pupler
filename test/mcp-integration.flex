@@ -123,7 +123,7 @@ fn run_mcp_integration() {
 		rejected_with("update_shopping_list_item", pair("item_id", item_id, "changes", obj("done", j_boolean(1))), b);
 		expect(mcp_with("set_shopping_list_visibility", pair("list_id", list_id, "hidden", j_boolean(1)), b), "hidden", j_boolean(1));
 		expect(mcp_with("get_shopping_list", obj("list_id", list_id), a), "hidden", j_boolean(0));
-		mcp_with("set_shopping_list_member_role", add(json("{\"user_id\":2,\"role\":\"editor\"}"), "list_id", list_id), a);
+		mcp_with("set_shopping_list_member_role", add(json("{\"user_id\":2,\"role\":\"manager\"}"), "list_id", list_id), a);
 		expect(mcp_with("rename_shopping_list", pair("list_id", list_id, "name", j_text("Shared")), b), "name", j_text("Shared"));
 		expect(
 			mcp_with("update_shopping_list_item", pair("item_id", item_id, "changes", obj("done", j_boolean(1))), b),

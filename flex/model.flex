@@ -33,11 +33,33 @@ fn init_manifest() {
 	return pupler_schema();
 }
 
+fn resource_feature(name) {
+	if contains_word("clients projects", name) { return name; }
+	if contains_word("time_entries time_quick_actions", name) { return "time"; }
+	if contains_word("shoppinglists shopping_list_items", name) { return "shopping_lists"; }
+	if contains_word("todo_lists todos", name) { return "todos"; }
+	if contains_word("ingredients products product_links", name) { return "products"; }
+	if contains_word("groups receipts receipt_items", name) { return "receipts"; }
+	if contains_word("inventory_containers inventory_items", name) { return "inventory"; }
+	if contains_word("recipes recipe_ingredients meal_plan_items", name) { return "recipes"; }
+	if contains_word("location_points tracks", name) { return "locations"; }
+	return 0;
+}
+
 fn resource(name, path, guard, title, singular, writable) {
 	let entry = j_add(resources, name, j_object());
 	j_add(routes, path, j_text(name));
 	j_add(entry, "path", j_text(path));
 	j_add(entry, "guard", j_text(guard));
+	if m_eq(guard, "login") {
+		let feature = resource_feature(name);
+		m_assert(feature, m_cat("Missing access rules for ", name));
+		j_add(entry, "read", j_text(m_cat(feature, ":read")));
+		j_add(entry, "write", j_text(m_cat(feature, ":write")));
+	} else {
+		j_add(entry, "read", j_text(""));
+		j_add(entry, "write", j_text(""));
+	}
 	j_add(entry, "title", j_text(title));
 	j_add(entry, "singular", j_text(singular));
 	j_add(entry, "writable", j_text(writable));

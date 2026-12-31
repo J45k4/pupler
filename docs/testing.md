@@ -10,12 +10,12 @@ come from the Git-ignored `./flexscript` checkout.
 ```
 
 This runs the SDK and application proofs, checks negative controls, builds
-the server, importer and CLI, and runs all 250 cases with the
+the server, importer and CLI, and runs all 265 cases with the
 [Flexscript runner](../test/main.flex). Each case has a private working
 directory, fresh processes and loopback ports. SQLite fixtures use the
 [legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.
 
-The 28 browser module cases use a headless Chromium worker and an isolated
+The 29 browser module cases use a headless Chromium worker and an isolated
 profile to exercise the JavaScript embedded in the server. They cover
 calculations, timer search, cache policy, IndexedDB, Web Locks, tab coordination and
 outbox recovery. Set `CHROME_BIN` to an absolute executable path if needed.
@@ -38,6 +38,7 @@ dist/pupler-tests --filter 'standalone SQLite converter'
 dist/pupler-tests --filter 'Flexscript source importer'
 dist/pupler-tests --filter 'session cookies'
 dist/pupler-tests --filter 'passkeys /'
+dist/pupler-tests --filter 'access /'
 dist/pupler-tests --filter 'punisher /'
 dist/pupler-tests --filter 'offline'
 dist/pupler-tests --filter 'timer options'
@@ -48,7 +49,11 @@ dist/pupler-tests --filter 'release-service /'
 
 [Authorization tests](../test/authorization.flex) exercise credentials and
 account isolation across both the original API contract and registered native
-routes. [Permission tests](../test/permissions.flex) compare the 98 MCP tools
+routes. [Account access tests](../test/access.flex) cover preset and custom
+permissions, API keys, OAuth, list roles, invitation rollback, hidden relations,
+location ownership, project merges, offline replay and upgrade behavior. The
+[device model](../test/device-model.flex) also checks access changes while a
+request is unconfirmed. [Permission tests](../test/permissions.flex) compare the 98 MCP tools
 against an independent [list of required scopes](../test/fixtures/mcp-scopes.json).
 The local Clockify fixture
 controls pagination, failures and delayed responses. The service tests run
