@@ -7,6 +7,7 @@ global icon_file = 0;
 global map_js = 0;
 global calendar_js = 0;
 global device_js = 0;
+global timer_picker_js = 0;
 global device_store = 0;
 global device_model = 0;
 global sync_model = 0;
@@ -25,6 +26,7 @@ fn init_assets() {
 	m_assert(stylesheet && client_js && icon_file && map_js && calendar_js, "Missing Pupler web assets");
 	let js = "text/javascript; charset=utf-8";
 	device_js = pupler_resource("flex/web/device.js", js);
+	timer_picker_js = pupler_resource("flex/web/timer-picker.js", js);
 	device_store = pupler_resource("flex/web/device-store.js", js);
 	device_model = pupler_resource("flex/web/device-model.js", js);
 	device_shell = pupler_resource("flex/web/offline.html", "text/html; charset=utf-8");
@@ -34,9 +36,10 @@ fn init_assets() {
 	let shell = pupler_resource("flexscript/libs/monolith/sync-worker.js", js);
 	m_assert(sync_model && sync_store && sync_decisions && shell, "Missing Monolith sync assets");
 	let worker = pupler_resource("flex/web/worker.js", js);
-	m_assert(device_js && device_store && device_model && device_shell && worker, "Missing device assets");
+	m_assert(device_js && timer_picker_js && device_store && device_model && device_shell && worker, "Missing device assets");
 	let versions = m_cat(mono_resource_version(stylesheet), mono_resource_version(icon_file));
 	versions = m_cat(versions, m_cat(mono_resource_version(device_js), mono_resource_version(device_model)));
+	versions = m_cat(versions, mono_resource_version(timer_picker_js));
 	versions = m_cat(versions, m_cat(mono_resource_version(device_shell), mono_resource_version(device_store)));
 	versions = m_cat(versions, m_cat(mono_resource_version(sync_model), mono_resource_version(sync_store)));
 	versions = m_cat(versions, m_cat(mono_resource_version(sync_decisions), mono_resource_version(shell)));

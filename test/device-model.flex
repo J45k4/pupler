@@ -46,11 +46,54 @@ fn run_device_model() {
 		}
 		equal(dispatch("/time/weekly", "navigate", "GET"), j_text("/offline"));
 		equal(dispatch("/shoppinglist", "navigate", "GET"), j_text("/offline"));
+		equal(dispatch("/timer-picker.js", "cors", "GET"), j_text("/timer-picker.js"));
+		equal(dispatch("/api/time-entries?view=timer-options", "cors", "GET"), 0);
 		equal(dispatch("/api/offline/snapshot", "navigate", "GET"), 0);
 		equal(dispatch("/api/offline/sync", "cors", "POST"), 0);
 		equal(dispatch("/login", "navigate", "GET"), 0);
 		equal(dispatch("https://example.invalid/time", "navigate", "GET"), 0);
 		equal(dispatch("/device-model.js?private=1", "cors", "GET"), 0);
+		finish_device();
+	}
+	if begin_case("native / offline timer options match the online search and include pending descriptions") {
+		setup();
+		let client = created_id("clients", obj("name", j_text("Käpy")));
+		let project = created_id("projects", pair("name", j_text("Brochure"), "client_id", client));
+		let old = project_named("Past");
+		add_meeting("Design", 1, project, cookie);
+		add_meeting("DESIGN", 2, project, cookie);
+		add_meeting("Old work", 3, j_get(old, "id"), cookie);
+		patch(path_id("/api/projects", old), obj("archived_at", j_text("2026-03-19T10:00:00Z")));
+		init_model(snapshot(cookie));
+		let path = "/api/time-entries?view=timer-options";
+		equal(js("timerOptions", one(j_object())), get(path));
+		let query = "KÄP  sig bro";
+		equal(js("timerOptions", one(obj("q", j_text(query)))), get(h_cat3(path, "&q=", enc_url_component(query))));
+		let body = pair("project_id", project, "description", j_text("Proofreading"));
+		timed("/api/time-entries/start", body, "2026-03-20T11:00:00Z");
+		let results = js("timerOptions", one(obj("limit", j_number(1))));
+		expect(results, "descriptions.0.description", j_text("Proofreading"));
+		expect(results, "more", j_boolean(1));
+		let next_page = js("timerOptions", one(json("{\"limit\":1,\"offset\":1}")));
+		expect(next_page, "descriptions.0.description", j_text("DESIGN"));
+		expect(next_page, "more", j_boolean(0));
+		finish_device();
+	}
+	if begin_case("native / timer options rank exact project and description matches ahead of matches across fields") {
+		setup();
+		let exact = created_id("projects", obj("name", j_text("Project 149")));
+		let other = created_id("projects", obj("name", j_text("Other project")));
+		add_meeting("Task 149", 1, other, cookie);
+		add_meeting("Task 149 review", 2, other, cookie);
+		let path = "/api/time-entries?view=timer-options&q=";
+		let options = get(m_cat(path, "project%20149"));
+		let ranked = js("timerChoices", two(options, j_text("project 149")));
+		count_is(ranked, 3);
+		expect(ranked, "0.project_id", exact);
+		expect(ranked, "0.description", j_nothing());
+		ranked = js("timerChoices", two(get(m_cat(path, "task%20149")), j_text("Task 149")));
+		expect(ranked, "0.description", j_text("Task 149"));
+		expect(ranked, "1.description", j_text("Task 149 review"));
 		finish_device();
 	}
 	if begin_case("native / a retried switch uses its committed stop revision and cannot overwrite a later edit") {

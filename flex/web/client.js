@@ -82,6 +82,8 @@
 	// Keep local drafts across updates in another tab. Match by action,
 	// method and immutable parent ID so a draft cannot jump to another list.
 	function draftKey(form) {
+		// Quick actions and history rows post to the same start endpoint.
+		if (form.hasAttribute("data-timer-start")) return "timer-start"
 		const parent = form.querySelector('input[type="hidden"][name$="_list_id"]')
 		return JSON.stringify([form.dataset.action, form.dataset.method, parent?.value])
 	}

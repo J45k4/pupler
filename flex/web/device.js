@@ -1,5 +1,6 @@
 import { calendarBounds, deviceReport, eligible, fromFields, viewOf } from "./device-model.js"
 import { deactivate, discard, readState, refreshSnapshot, retry, save, start, sync } from "./device-store.js"
+import { mountTimerPicker, savedTimerOptions } from "./timer-picker.js"
 
 const device = document.querySelector("#device")
 const account = document.querySelector("[data-account]")?.dataset.account
@@ -117,23 +118,44 @@ function tick() {
 	for (const node of device.querySelectorAll("[data-timer]")) node.textContent = duration(Date.now() - Date.parse(node.dataset.timer))
 }
 
+function mountOnlineTimer() {
+	const form = document.querySelector("form[data-timer-start]")
+	if (!form) return
+	mountTimerPicker(form, async (query, signal) => {
+		if (navigator.onLine) {
+			const path = "/api/time-entries?view=timer-options&" + new URLSearchParams(query)
+			const response = await fetch(path, { signal, cache: "no-store" }).catch(() => null)
+			if (response?.ok) return response.json()
+			if (response || signal.aborted) throw new Error("Search unavailable")
+		}
+		if (!state || state.snapshot.account !== account) throw new Error("No saved data")
+		return savedTimerOptions(viewOf(state), query)
+	})
+}
+
 function timeForm(parent, data, entry) {
 	const form = element(parent, "form", "stack")
-	const description = field(form, "What are you working on?", entry?.description)
-	const project = element(form, "select")
-	project.setAttribute("aria-label", "Project")
-	project.add(new Option("No project", ""))
-	for (const row of data.projects) {
-		if (!row.archived_at || entry?.project_id === row.id) project.add(new Option(row.name, row.id, false, row.id === entry?.project_id))
-	}
+	const description = field(form, entry ? "What are you working on?" : "Client, project or description", entry?.description)
+	const project = element(form, entry ? "select" : "input")
 	let from, to
 	if (entry) {
+		project.setAttribute("aria-label", "Project")
+		project.add(new Option("No project", ""))
+		for (const row of data.projects) {
+			if (!row.archived_at || entry.project_id === row.id) project.add(new Option(row.name, row.id, false, row.id === entry.project_id))
+		}
 		from = field(form, "Start · d.m.yyyy hh:mm", dateTime(entry.started_at))
 		to = field(form, "End · d.m.yyyy hh:mm", dateTime(entry.ended_at))
+	} else {
+		form.dataset.timerStart = ""
+		description.name = "description"
+		project.type = "hidden"
+		project.name = "project_id"
 	}
-	const actions = element(form, "div", "actions")
+	const actions = element(form, "div", entry ? "actions" : "timer-controls")
 	element(actions, "button", "primary", entry ? entry.id ? "Save changes" : "Add entry" : "Start timer")
 	if (entry) button(actions, "Cancel", () => { editing = null; creating = false; render() })
+	else mountTimerPicker(form, query => savedTimerOptions(data, query))
 	handler(form, "submit", async () => {
 		const body = { project_id: Number(project.value) || null, description: description.value.trim() || null }
 		if (entry) {
@@ -459,12 +481,14 @@ async function submit(form, fields) {
 }
 
 function refresh() {
+	mountOnlineTimer()
 	updateStatus()
 	pendingReport()
 	if (!state?.queue.length && navigator.onLine) void refreshSnapshot()?.catch(() => {})
 }
 
 async function boot() {
+	mountOnlineTimer()
 	if (!device && !account) {
 		if (location.pathname === "/login") await deactivate()
 		return

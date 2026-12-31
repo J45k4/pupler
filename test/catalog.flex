@@ -200,6 +200,73 @@ fn run_catalog() {
 		expect(get("/api/time-report?range=all"), "total_seconds", json("0.002"));
 		finish_case();
 	}
+	if begin_case("native / timer options search active projects, clients and only the user's pins and descriptions") {
+		setup();
+		let other = other_member();
+		let client = created_id("clients", obj("name", j_text("Käpy Studio")));
+		let project = created_id("projects", pair("name", j_text("Website"), "client_id", client));
+		let unused = created_id("projects", pair("name", j_text("Brand"), "client_id", client));
+		let old = created_id("projects", obj("name", j_text("Archived")));
+		add_meeting("  Page review ", 1, project, cookie);
+		add_meeting("Page REVIEW", 2, project, cookie);
+		add_meeting("Retired", 3, old, cookie);
+		add_meeting("Private", 4, project, other);
+		patch(m_cat("/api/projects/", as_text(old)), obj("archived_at", j_text("2026-03-19T10:00:00Z")));
+		api("PUT", "/api/time-quick-actions", pair("description", j_text("Planning"), "project_id", j_nothing()), 204);
+		http("PUT", "/api/time-quick-actions", pair("description", j_text("Other pin"), "project_id", project), cookie_header(other), 204);
+		let path = "/api/time-entries?view=timer-options";
+		let mine = get(path);
+		equal(project_values(j_get(mine, "projects"), "project_id"), two(unused, project));
+		equal(project_values(j_get(mine, "descriptions"), "description"), json("[\"Planning\",\"Page REVIEW\"]"));
+		expect(mine, "descriptions.0.project_id", j_nothing());
+		expect(mine, "more", j_boolean(0));
+		let theirs = http("GET", path, 0, cookie_header(other), 200);
+		equal(project_values(j_get(theirs, "descriptions"), "description"), json("[\"Other pin\",\"Private\"]"));
+		let match = get(h_cat3(path, "&q=", enc_url_component("rev  KÄP web")));
+		count_is(j_get(match, "projects"), 0);
+		count_is(j_get(match, "descriptions"), 1);
+		expect(match, "descriptions.0", json("{\"project_id\":1,\"project\":\"Website\",\"client\":\"Käpy Studio\",\"description\":\"Page REVIEW\"}"));
+		let first_page = get(m_cat(path, "&limit=1"));
+		expect(first_page, "projects.0.project_id", unused);
+		expect(first_page, "more", j_boolean(1));
+		let second = get(m_cat(path, "&offset=1&limit=1"));
+		expect(second, "projects.0.project_id", project);
+		expect(second, "descriptions.0.description", j_text("Page REVIEW"));
+		expect(second, "more", j_boolean(0));
+		let only = get(m_cat(path, "&q=studio&projects_only=1"));
+		equal(j_get(only, "projects"), j_get(mine, "projects"));
+		count_is(j_get(only, "descriptions"), 0);
+		api("GET", m_cat(path, "&user_id=2"), 0, 400);
+		api("GET", m_cat(path, "&limit=0"), 0, 400);
+		finish_case();
+	}
+	if begin_case("native / timer options include unused projects beyond 65 and keep the same work on separate projects") {
+		setup();
+		let a = created_id("projects", obj("name", j_text("Alpine")));
+		let b = created_id("projects", obj("name", j_text("Baltic")));
+		let i = 0;
+		while i < 65 {
+			created_id("projects", obj("name", j_text(m_cat("Team ", m_int(i)))));
+			i = i + 1;
+		}
+		let unused = created_id("projects", obj("name", j_text("Zebra")));
+		add_meeting("Design", 1, a, cookie);
+		add_meeting("Design", 2, b, cookie);
+		api("PUT", "/api/time-quick-actions", pair("project_id", a, "description", j_text("Design")), 204);
+		let path = "/api/time-entries?view=timer-options";
+		let end = get(m_cat(path, "&offset=65"));
+		count_is(j_get(end, "projects"), 3);
+		expect(end, "projects.2.project_id", unused);
+		expect(end, "more", j_boolean(0));
+		let found = get(m_cat(path, "&q=zeb"));
+		expect(found, "projects.0.project_id", unused);
+		expect(found, "projects.0.client", j_nothing());
+		expect(found, "projects.0.description", j_nothing());
+		let work = get(m_cat(path, "&q=design"));
+		equal(project_values(j_get(work, "descriptions"), "project_id"), two(a, b));
+		count_is(j_get(work, "projects"), 0);
+		finish_case();
+	}
 	if begin_case("native / timer shortcuts combine private pins with frequent active projects and suggested descriptions") {
 		setup();
 		let other = other_member();

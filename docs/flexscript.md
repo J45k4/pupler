@@ -198,6 +198,13 @@ There is no reverse importer or automatic cutover.
 | Accounts | Passwords, invitations, passkeys, sessions, API keys, user administration and OAuth connections |
 | Integrations | MCP at `/mcp`, OAuth discovery and consent, receipt uploads, Clockify configuration, imports, schedules and job events |
 
+On **Timer** and **Overview**, type any combination of words from a client,
+project or past description. A clock marks a previous description or pin.
+Selecting it fills in both the project and editable description. A folder
+selects just the project. To keep a new description while looking for a
+project, select **Choose project**. You can also start without a project
+and assign one before stopping. Offline search uses work saved on the device.
+
 Drag a receipt to another group or move an item or container onto another
 container. Drop inventory on **All locations** to unassign it. On a phone,
 open the record and change the corresponding group or container field. Use

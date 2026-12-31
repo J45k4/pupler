@@ -215,10 +215,11 @@ fn timer_panel(parent) {
 		moment(controls, started, "datetime");
 	} else {
 		let f = form(card, "/api/time-entries/start", "POST", "stack");
+		attr(f, "data-timer-start", "");
 		hidden(f, "user_id", m_int(user_id()));
-		timer_description(f, input(f, "description", "text", 0, "What are you working on?"));
+		hidden(f, "project_id", "");
+		input(f, "description", "text", 0, "Client, project or description");
 		let controls = box(f, "timer-controls");
-		ref_select(controls, "project_id", "", 0);
 		submit(controls, "Start timer", "primary");
 	}
 	if !count(scan("projects")) { link(card, "+ Create your first project", "/projects/new", "text-link"); }

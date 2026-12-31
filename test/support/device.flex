@@ -65,7 +65,7 @@ fn worker_asset(path) {
 		let source = as_text(http("GET", "/service-worker.js", 0, anonymous(), 200));
 		return respond(200, js, h_cat3("export default function install(self, Request) {\n", source, "\n}"));
 	}
-	if m_eq(path, "/calendar.js") || m_eq(path, "/device-model.js")
+	if m_eq(path, "/calendar.js") || m_eq(path, "/device-model.js") || m_eq(path, "/timer-picker.js")
 		|| m_eq(path, "/flexscript/libs/monolith/sync.js")
 		|| m_eq(path, "/flexscript/libs/monolith/sync-store.js")
 		|| m_eq(path, "/flexscript/libs/monolith/sync-decisions.js") {

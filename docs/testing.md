@@ -10,14 +10,14 @@ come from the Git-ignored `./flexscript` checkout.
 ```
 
 This runs the SDK and application proofs, checks negative controls, builds
-the server, importer and CLI, and runs all 246 cases with the
+the server, importer and CLI, and runs all 250 cases with the
 [Flexscript runner](../test/main.flex). Each case has a private working
 directory, fresh processes and loopback ports. SQLite fixtures use the
 [legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.
 
-The 26 browser module cases use a headless Chromium worker and an isolated
+The 28 browser module cases use a headless Chromium worker and an isolated
 profile to exercise the JavaScript embedded in the server. They cover
-calculations, cache policy, IndexedDB, Web Locks, tab coordination and
+calculations, timer search, cache policy, IndexedDB, Web Locks, tab coordination and
 outbox recovery. Set `CHROME_BIN` to an absolute executable path if needed.
 A missing browser fails these cases. No user browser profile is used.
 Verify page layout and interaction manually.
@@ -40,6 +40,7 @@ dist/pupler-tests --filter 'session cookies'
 dist/pupler-tests --filter 'passkeys /'
 dist/pupler-tests --filter 'punisher /'
 dist/pupler-tests --filter 'offline'
+dist/pupler-tests --filter 'timer options'
 dist/pupler-tests --filter 'Clockify'
 dist/pupler-tests --filter 'release-service /'
 ./flex/build.sh verify

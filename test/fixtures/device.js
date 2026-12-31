@@ -1,6 +1,7 @@
 // Bridge for the application's JavaScript modules. The Flexscript runner owns
 // scenarios and assertions. This worker never sees a Pupler login cookie.
 import { deviceModel, deviceReport, fromFields, calendarBounds } from "/device-model.js"
+import { savedTimerOptions, timerChoices } from "/timer-picker.js"
 import { selectedRange, calendarLanes } from "/calendar.js"
 import * as policy from "/flexscript/libs/monolith/sync-decisions.js"
 import { defineSync, OFFLINE, OPTIMISTIC } from "/flexscript/libs/monolith/sync.js"
@@ -45,6 +46,8 @@ const actions = {
 	calendarLanes,
 	selectedRange,
 	deviceReport,
+	timerOptions: options => savedTimerOptions(model.viewOf(state), options),
+	timerChoices,
 	fromFields: fields => fromFields(new URLSearchParams(fields)),
 	policy: calls => calls.map(([name, ...args]) => policy["mono_sync_" + name](...args)),
 	init(snapshot, name = "device") {

@@ -135,6 +135,97 @@ fn descriptions() {
 	return time_descriptions(owner, project, web_get("q"));
 }
 
+// Match each word anywhere in the visible option, in any order. Keep the
+// description separate so it can also serve as the per-project deduplication key.
+fn timer_option(project, description, terms, seen) {
+	if word(project, 4) { return 0; }
+	let id = word(project, 0);
+	let name = word(project, 2);
+	let client = word(raw_by_id("clients", word(project, 1)), 1);
+	let value = "";
+	if seen {
+		description = trim(description);
+		if !m_len(description) { return 0; }
+		value = lowercase(description);
+	}
+	if terms {
+		let label = lowercase(m_cat(name, m_cat(" ", client)));
+		let find = ffi_symbol(libc, "strstr");
+		while terms {
+			let term = j_value(terms);
+			if !ffi_call(find, label, term, 0, 0, 0, 0) && !ffi_call(find, value, term, 0, 0, 0, 0) { return 0; }
+			terms = next(terms);
+		}
+	}
+	if seen {
+		let group = group_by(seen, m_cat(m_int(id), m_cat("/", value)));
+		if first(group) { return 0; }
+		j_add(group, "seen", boolean(1));
+	}
+	let row = j_object();
+	j_add(row, "project_id", nullable_id(id));
+	j_add(row, "project", maybe_text(name));
+	j_add(row, "client", maybe_text(client));
+	j_add(row, "description", maybe_text(description));
+	return row;
+}
+
+fn timer_history_option(raw, terms, seen) {
+	// Team reports let admins see other users' entries. Suggestions are personal.
+	if word(raw, 1) != user_id() || !word(raw, 3) { return 0; }
+	let id = word(raw, 2);
+	let project = raw_by_id("projects", id);
+	if id && !project { return 0; }
+	return timer_option(project, word(raw, 3), terms, seen);
+}
+
+// Keep projects independently pageable so a busy project cannot hide
+// unused projects. Personal pins come before the newest matching entries.
+fn timer_option_page(result, terms, offset, limit, history) {
+	let rows = 0;
+	let pins = 0;
+	let pinned = 0;
+	let seen = 0;
+	if history {
+		pins = select_rows("time_quick_actions", 0);
+		pinned = size_of(pins);
+		rows = select_rows("time_entries", 0);
+		seen = buckets(0, offset + limit);
+	} else { rows = ordered_selection("projects", 0, 1); }
+	let i = 0;
+	let found = 0;
+	while i < pinned + size_of(rows) {
+		let option = 0;
+		if i < pinned { option = timer_history_option(item_at(pins, i), terms, seen); }
+		else if history { option = timer_history_option(item_at(rows, i - pinned), terms, seen); }
+		else { option = timer_option(item_at(rows, i), 0, terms, 0); }
+		if option {
+			if found == offset + limit { return 1; }
+			if found >= offset { j_add(result, 0, option); }
+			found = found + 1;
+		}
+		i = i + 1;
+	}
+	return 0;
+}
+
+fn timer_options() {
+	if !check_params("view q offset limit projects_only") { return 0; }
+	let offset = number_param("offset", 0, 9007199254740991);
+	let limit = number_param("limit", 10, 50);
+	let projects_only = number_param("projects_only", 0, 1);
+	if problem { return 0; }
+	if !limit { return field_error("limit"); }
+	let terms = first(split(lowercase(trim(web_get("q"))), 32));
+	let out = j_object();
+	let projects = j_add(out, "projects", j_array());
+	let descriptions = j_add(out, "descriptions", j_array());
+	let more = timer_option_page(projects, terms, offset, limit, 0);
+	if !projects_only && timer_option_page(descriptions, terms, offset, limit, 1) { more = 1; }
+	j_add(out, "more", boolean(more));
+	return out;
+}
+
 fn time_descriptions(owner, project, search) {
 	let rows = scan("time_entries");
 	let grouped = j_array();
@@ -330,6 +421,7 @@ fn collection_view(name, view) {
 	if m_eq(name, "inventory_containers") && m_eq(view, "tree") { return inventory_summary(); }
 	if m_eq(name, "shopping_list_items") && contains_word("board overview", view) { return shopping_view(m_eq(view, "overview")); }
 	if m_eq(name, "time_entries") {
+		if m_eq(view, "timer-options") { return timer_options(); }
 		if m_eq(view, "descriptions") { return descriptions(); }
 		if contains_word("timer history", view) { return timer_view(m_eq(view, "history")); }
 	}

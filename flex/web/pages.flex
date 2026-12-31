@@ -176,7 +176,10 @@ fn page_html() {
 	m_text(out, mono_resource_url("/map.js", map_js));
 	m_text(out, "\"></script><script defer src=\"");
 	m_text(out, mono_resource_url("/client.js", client_js));
-	m_text(out, "\"></script><script type=\"module\" src=\"/device.js\"></script></head><body>");
+	// The previous offline worker can still own the first page after an update.
+	m_text(out, "\"></script><script type=\"module\" src=\"");
+	m_text(out, mono_resource_url("/device.js", device_js));
+	m_text(out, "\"></script></head><body>");
 	ui_html(out, root);
 	m_text(out, "<div id=\"message\" role=\"status\" hidden></div><dialog id=\"secret\"><h2>Copy your new API key</h2><p>It will only be shown once.</p><code></code><button class=\"primary\">Done</button></dialog></body></html>");
 	return m_data(out);
