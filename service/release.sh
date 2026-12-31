@@ -4,6 +4,17 @@ set -euo pipefail
 
 fail() { echo "$*" >&2; exit 1; }
 
+# The browser worker overrides this hook. SSH installs and updates stay silent.
+update_stage() { :; }
+
+latest_release() {
+	local url base="https://github.com/$REPOSITORY/releases"
+	url=$(curl -fsSL --connect-timeout 5 --max-time 12 --proto '=https' --proto-redir '=https' \
+		-o /dev/null -w '%{url_effective}' "$base/latest") || return 1
+	[[ $url == "$base/tag/"* ]] || return 1
+	printf '%s\n' "${url#"$base/tag/"}"
+}
+
 release_init() {
 	umask 077
 	[[ $(uname -sm) == 'Linux x86_64' ]] || fail "Releases require Linux x86-64."
@@ -73,24 +84,23 @@ prune_full_backups() {
 }
 
 fetch_release() {
-	local asset=pupler-linux-x64.tar.gz url base file entry digest checksum_file
+	local asset=pupler-linux-x64.tar.gz base file entry digest checksum_file
 	TAG="${PUPLER_RELEASE_VERSION:-latest}"
 	DOWNLOAD=$(mktemp -d "$INSTALL_DIR/releases/.download-XXXXXX")
 	trap 'rm -rf "$DOWNLOAD"' EXIT
+	update_stage downloading 20
 	if [[ -n ${PUPLER_RELEASE_ARCHIVE:-} ]]; then
 		cp "$PUPLER_RELEASE_ARCHIVE" "$DOWNLOAD/$asset"
 		cp "$PUPLER_RELEASE_ARCHIVE.sha256" "$DOWNLOAD/$asset.sha256"
 	else
-		if [[ $TAG == latest ]]; then
-			url=$(curl -fsSL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest")
-			TAG="${url##*/}"
-		fi
+		if [[ $TAG == latest ]]; then TAG=$(latest_release) || fail "Could not check the latest release."; fi
 		[[ $TAG =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || fail "Expected a release tag such as v1.0.0."
 		base="https://github.com/$REPOSITORY/releases/download/$TAG"
 		for file in "$asset" "$asset.sha256"; do
-			curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' "$base/$file" -o "$DOWNLOAD/$file"
+			curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 --proto '=https' --proto-redir '=https' "$base/$file" -o "$DOWNLOAD/$file"
 		done
 	fi
+	update_stage verifying 55
 	read -r digest checksum_file < "$DOWNLOAD/$asset.sha256"
 	[[ $digest =~ ^[a-fA-F0-9]{64}$ && $checksum_file == "$asset" ]] || fail "Invalid checksum file."
 	printf '%s  %s\n' "$digest" "$DOWNLOAD/$asset" | sha256sum --check --status || fail "Release checksum mismatch."
@@ -121,12 +131,13 @@ fetch_release() {
 
 activate_release() {
 	local was_running=0 staging archive server health_host
+	staging=$(mktemp -d "$DOWNLOAD/backup-XXXXXX")
+	update_stage backing_up 70
 	if systemctl --user is-active --quiet "$SERVICE_NAME"; then
 		was_running=1
 		systemctl --user stop "$SERVICE_NAME"
 	fi
 	if [[ -s $DATA_DIR/pupler.flexdb ]]; then
-		staging=$(mktemp -d "$DOWNLOAD/backup-XXXXXX")
 		archive="$BACKUP_DIR/pupler-flexdb-$(date -u +%Y%m%dT%H%M%SZ)-before-$TAG-${staging##*-}.tar.gz"
 		server="$RELEASE_DIR/pupler-server"
 		if [[ -x $INSTALL_DIR/current/pupler-import ]]; then server="$INSTALL_DIR/current/pupler-server"; fi
@@ -138,8 +149,13 @@ activate_release() {
 		fi
 		echo "Saved $archive"
 	fi
-	ln -s "$RELEASE_DIR" "$INSTALL_DIR/.current-$$"
-	mv -Tf "$INSTALL_DIR/.current-$$" "$INSTALL_DIR/current"
+	# A progress write must never leave the old service stopped.
+	update_stage restarting 90 || echo "Could not report restart progress." >&2
+	if ! ln -s "$RELEASE_DIR" "$INSTALL_DIR/.current-$$" ||
+		! mv -Tf "$INSTALL_DIR/.current-$$" "$INSTALL_DIR/current"; then
+		if [[ $was_running == 1 ]]; then systemctl --user start "$SERVICE_NAME"; fi
+		fail "Could not switch releases. Previous release retained."
+	fi
 	if [[ ${START:-1} == 0 ]]; then
 		echo "Installed Pupler $TAG. Service remains stopped."
 		prune_full_backups

@@ -86,6 +86,82 @@
 		return JSON.stringify([form.dataset.action, form.dataset.method, parent?.value])
 	}
 
+	function mountUpdates(card) {
+		if (!card) return
+		const check = card.querySelector("[data-check-update]")
+		const install = card.querySelector("[data-install-update]")
+		const message = card.querySelector('[role="status"]')
+		const progress = card.querySelector("progress")
+		const stages = {
+			checking: "Checking for updates…",
+			starting: "Starting the update…",
+			downloading: "Downloading the release…",
+			verifying: "Verifying the download…",
+			backing_up: "Backing up Pupler data…",
+			restarting: "Restarting Pupler…"
+		}
+		let offer
+		let reconnectUntil = 0
+		function show(text, busy = false, percent = 0) {
+			if (text !== message.textContent) message.textContent = text
+			check.disabled = busy
+			install.hidden = busy || !offer
+			progress.hidden = !busy
+			if (percent) progress.value = percent
+			else progress.removeAttribute("value")
+		}
+		async function status(action) {
+			if (!card.isConnected) return
+			const start = action === "install"
+			const options = { cache: "no-store", signal: AbortSignal.timeout?.(15000) }
+			if (start) {
+				options.method = "POST"
+				options.headers = { "X-Pupler-CSRF": offer.csrf }
+				reconnectUntil = Date.now() + 120000
+			}
+			offer = null
+			if (action) show(start ? stages.starting : stages.checking, true)
+			try {
+				const response = await fetch(action === "check" ? "/api/update?check=1" : "/api/update", options)
+				if (response.status === 401 || (response.status === 403 && !start)) { location.reload(); return }
+				if (response.status === 403) { show("Check for updates again to confirm the current release."); return }
+				if (response.status >= 500) throw new Error()
+				const info = await response.json()
+				if (!response.ok) { show(info.error || "Check for updates again."); return }
+				if (start) { setTimeout(status, 500); return }
+				if (info.version !== card.dataset.updates) { location.reload(); return }
+				const phase = info.status?.phase
+				if (stages[phase]) {
+					if (phase !== "checking") reconnectUntil = Date.now() + 120000
+					show(stages[phase], true, info.status.progress)
+					setTimeout(status, 1000)
+					return
+				}
+				reconnectUntil = 0
+				if (info.check_error) show(info.check_error)
+				else if (phase === "failed") show("Update failed. Check update.log in the installation directory.")
+				else if (phase === "complete") show("Pupler was updated successfully.")
+				else if (info.available) {
+					offer = info
+					show("Pupler " + info.latest + " is available.")
+				} else if (info.latest) show("Pupler is up to date.")
+				else show("Check for a newer version of Pupler.")
+			} catch {
+				// Only retry status reads. The service may have stopped before replying to the POST.
+				if (Date.now() < reconnectUntil) {
+					show("Reconnecting to Pupler…", true)
+					setTimeout(status, 2000)
+				} else show("Could not reach Pupler. Check the service and try again.")
+			}
+		}
+		check.onclick = () => status("check")
+		install.onclick = () => {
+			if (offer && confirm("Update Pupler to " + offer.latest + "? Pupler will briefly stop for a backup and restart for everyone.")) status("install")
+		}
+		check.disabled = true
+		status()
+	}
+
 	let refreshing = false
 	let pending = false
 	let submitting = 0
@@ -124,8 +200,16 @@
 				const scroll = root().querySelector(".sidebar")?.scrollTop ?? 0
 				const week = root().querySelector("[data-calendar]")
 				const position = week && { left: week.scrollLeft, top: week.scrollTop }
+				// Keep the checked release and its polling loop across live page refreshes.
+				const updates = root().querySelector("[data-updates]")
+				const nextUpdates = incoming.querySelector("[data-updates]")
+				if (updates && nextUpdates) {
+					if (updates.dataset.updates !== nextUpdates.dataset.updates) { location.reload(); return }
+					nextUpdates.replaceWith(updates)
+				}
 				window.puplerMap.dispose()
 				root().replaceWith(incoming)
+				if (!updates) mountUpdates(nextUpdates)
 				for (const column of incoming.querySelectorAll(".receipt-column")) column.scrollTop = columns.get(column.dataset.dest) ?? 0
 				mountCalendar(incoming, position)
 				window.puplerDevice?.refresh()
@@ -464,6 +548,7 @@
 	secret.querySelector("button").onclick = () => secret.close()
 	secret.onclose = () => { secret.querySelector("code").textContent = "" }
 	prepare(root())
+	mountUpdates(root().querySelector("[data-updates]"))
 	mountCalendar(root())
 	updateZone()
 	window.puplerMap.mount(root(), notice)

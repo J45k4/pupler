@@ -108,6 +108,9 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .card > .record + .record, .card > .list-item + .list-item { margin-top: -1.05rem }
 .card > .record:last-child, .card > .list-item:last-child { padding-bottom: 0 }
 .card-heading { gap: .7rem; flex-wrap: nowrap }
+[data-updates] [hidden] { display: none }
+[data-updates] progress { width: 100%; accent-color: var(--green) }
+[data-updates] button:disabled { opacity: .6; cursor: wait }
 .more { border-radius: 50%; width: 2.1rem; height: 2.1rem; background: var(--wash); color: var(--quiet); flex-shrink: 0 }
 .more:hover { color: var(--accent); background: #f8e6d7 }
 .more .icon, .record > .icon { width: 1.12rem; height: 1.12rem }

@@ -11,6 +11,7 @@ fn app_init(path) {
 	init_passkeys();
 	init_resources();
 	init_api_routes();
+	init_updates();
 	init_mcp();
 	if !init_offline() { m_print(2, m_cat(problem, "\n")); return 1; }
 	return 0;
@@ -19,7 +20,8 @@ fn app_init(path) {
 fn app_tick() {
 	cleanup_tick();
 	let lookup = lookup_tick();
-	return worker_tick() || lookup;
+	let updates = update_tick();
+	return worker_tick() || lookup || updates;
 }
 
 fn request_json() {

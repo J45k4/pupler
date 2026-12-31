@@ -396,7 +396,7 @@ selected production modules was reached.
 | --- | ---: | ---: | ---: |
 | Flexscript SDK outside sync | 108 | 99 | 43 |
 | Monolith sync | 28 | 22 | 37 |
-| Pupler permissions and workflows | 25 | 15 | 12 |
+| Pupler permissions and workflows | 27 | 17 | 16 |
 | Pupler inventory, receipts, spending, time, retries and paging | 50 | 37 | 37 |
 
 Roots include specification helpers. A single root may check several
@@ -407,6 +407,11 @@ scripts. They do not measure coverage across the entire application.
 - Login sessions, API keys and administrator-only operations have separate rules.
   A matched challenge is consumed once. Rate checks update only the selected
   counter, leaving it untouched on failure.
+- An update offer requires a newer release and a check less than five minutes
+  old. Starting an update requires an enabled, idle service, an admin browser
+  session, the same origin and a matching confirmation. The proofs cover
+  decisions on those inputs. The integration tests exercise the HTTP and
+  service scripts.
 - Issued codes cannot return to pending consent. Consumed requests cannot
   issue another code or token. Rotation preserves the refresh deadline.
   Given a readable span, the PKCE scan terminates in bounds, finds the
@@ -450,7 +455,7 @@ The local compiler reads the same SMT-LIB files as Z3. It first finds and
 replays a concrete starting state, then proves the negated property impossible.
 It uses exact integers for products and division, including intermediate values
 wider than 64 bits. The sync models use symbolic maps for queues and projections.
-These claims supplement the 211 source proof roots above. Ordinary Flexscript
+These claims supplement the 213 source proof roots above. Ordinary Flexscript
 arithmetic keeps its machine-word behavior. A model only establishes the stated
 property under its assumptions, including atomic recovery and serialized writers.
 
@@ -523,9 +528,16 @@ checks source tables and columns against it. [tools.json](../flex/mcp/tools.json
 is the embedded MCP catalog. The HTTP tests compare `tools/list` to this
 file and check each tool's permissions.
 
-The update endpoint reports browser updates as unsupported. Use the
-[deployment tools](deployment.md) to switch releases. API collections generally
-default to 200 rows and accept `limit` up to 500 and `offset` for paging.
+For [installed systemd user services](../service/README.md#update-and-back-up),
+an admin browser session can use `GET /api/update?check=1` to start a release
+check and `GET /api/update` to read progress. A newer stable version returns
+a confirmation bound to that check and session. The same-origin
+`POST /api/update` takes the confirmation in `X-Pupler-CSRF` and accepts no
+release or download parameters. It returns 202 while the separate updater
+handles the restart. Other deployments report `supported: false`.
+
+API collections generally default to 200 rows and accept `limit` up to 500
+and `offset` for paging.
 Use narrower date ranges for reports that exceed the 8 MiB JSON response
 limit. The transport accepts HTTP/1.x requests with a known body length,
 serves one request at a time and relies on a proxy for public HTTPS.

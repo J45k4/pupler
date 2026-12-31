@@ -10,7 +10,7 @@ come from the Git-ignored `./flexscript` checkout.
 ```
 
 This runs the SDK and application proofs, checks negative controls, builds
-the server, importer and CLI, and runs all 242 cases with the
+the server, importer and CLI, and runs all 243 cases with the
 [Flexscript runner](../test/main.flex). Each case has a private working
 directory, fresh processes and loopback ports. SQLite fixtures use the
 [legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.
@@ -40,6 +40,7 @@ dist/pupler-tests --filter 'passkeys /'
 dist/pupler-tests --filter 'punisher /'
 dist/pupler-tests --filter 'offline'
 dist/pupler-tests --filter 'Clockify'
+dist/pupler-tests --filter 'release-service /'
 ./flex/build.sh verify
 ```
 
@@ -48,9 +49,11 @@ account isolation across both the original API contract and registered native
 routes. [Permission tests](../test/permissions.flex) compare the 98 MCP tools
 against an independent [list of required scopes](../test/fixtures/mcp-scopes.json).
 The local Clockify fixture
-controls pagination, failures and delayed responses. The service test runs
-the real installer, updater and backup scripts with an isolated service
-manager fixture.
+controls pagination, failures and delayed responses. The service tests run
+the real installer, updater, backup scripts and installed HTTP server. A
+local fixture supplies release downloads and simulates the user service
+manager. The tests cover admin access, session-bound confirmation, stale
+or changed releases, launch failures, backup, activation and restart.
 
 See [proof coverage and assumptions](flexscript.md#verification-and-limits)
 and the [optional Z3 cross-check](flexscript.md#native-model-verification).

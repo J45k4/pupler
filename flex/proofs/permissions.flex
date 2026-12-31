@@ -26,6 +26,24 @@ fn check_connection(session, actor, owner, revoked) {
 
 reads nothing;
 modifies nothing;
+ensures (result == 2) == old(checked > 0 && now >= checked && now - checked < 300000 &&
+	installed >= 0 && latest > installed);
+ensures (result == 1) == old(checked > 0 && now >= checked && now - checked < 300000 &&
+	latest >= 0 && latest <= installed);
+fn check_update_offer(checked, now, installed, latest) {
+	return policy_update_offer(checked, now, installed, latest);
+}
+
+reads nothing;
+modifies nothing;
+ensures (result == 202) == old(actor > 0 && session && !api_key && is_admin == 1 &&
+	enabled && same_origin && !busy && offer == 2 && confirmed);
+fn check_update_start(actor, session, api_key, is_admin, enabled, same_origin, busy, offer, confirmed) {
+	return policy_update_start(actor, session, api_key, is_admin, enabled, same_origin, busy, offer, confirmed);
+}
+
+reads nothing;
+modifies nothing;
 ensures result == old(actor > 0 && actor == owner && same_client);
 fn check_retry_client(actor, owner, same_client) {
 	return policy_retry_client(actor, owner, same_client);

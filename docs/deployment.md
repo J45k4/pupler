@@ -98,6 +98,11 @@ It contains `pupler-server`, `pupler-cli`, `pupler-import`, `VERSION`, `run.sh`
 and the user-service scripts. To use a downloaded release, verify its checksum
 and extract it into a new directory. Keep data outside release directories.
 
+Administrators of the installed user service can check for stable releases
+and apply them from **Account settings → Software updates**. See the
+[update and backup instructions](../service/README.md#update-and-back-up)
+for the one-time upgrade from v0.2.0, configuration and logs.
+
 ## Docker
 
 Build locally or use an image published from the native workflow. A Docker

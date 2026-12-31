@@ -20,6 +20,24 @@ fn policy_connection(session, actor, owner, revoked) {
 	return session && !revoked && web_require_owner(actor, owner);
 }
 
+// A release check is either unusable (0), current (1) or offers an upgrade (2).
+// Times are monotonic milliseconds and invalid versions are negative.
+fn policy_update_offer(checked, now, installed, latest) {
+	if checked <= 0 || now < checked || now - checked >= 300000 { return 0; }
+	if installed < 0 || latest < 0 { return 0; }
+	if latest > installed { return 2; }
+	return 1;
+}
+
+fn policy_update_start(actor, session, api_key, is_admin, enabled, same_origin, busy, offer, confirmed) {
+	if !auth_session(actor, session, api_key, 1, is_admin) { return 403; }
+	if !enabled { return 409; }
+	if !same_origin { return 403; }
+	if busy || offer != 2 { return 409; }
+	if !confirmed { return 403; }
+	return 202;
+}
+
 fn policy_retry_client(actor, owner, same_client) {
 	return mono_sync_owner(actor, owner, same_client);
 }

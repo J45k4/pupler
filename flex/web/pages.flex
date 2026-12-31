@@ -1,5 +1,24 @@
 import "reports.flex";
 
+fn update_card(board) {
+	let card = box(board, "card");
+	attr(card, "data-updates", service_version());
+	let head = box(card, "card-heading");
+	title(head, "Software updates");
+	node(head, "span", "pill", service_version());
+	attr(note(card, "Check for a newer version of Pupler."), "role", "status");
+	let progress = node(card, "progress", 0, 0);
+	attr(progress, "max", "100");
+	attr(progress, "aria-label", "Update progress");
+	attr(progress, "hidden", "");
+	let actions = box(card, "actions");
+	attr(node(actions, "button", "quiet", "Check for updates"), "data-check-update", "");
+	let install = node(actions, "button", "primary", "Update now");
+	attr(install, "data-install-update", "");
+	attr(install, "hidden", "");
+	return card;
+}
+
 fn settings_page(parent) {
 	let head = heading(parent, "Account settings");
 	attr(action(head, "/api/auth/logout", "POST", "Sign out", "quiet"), "data-next", "/login");
@@ -85,6 +104,7 @@ fn settings_page(parent) {
 	if !i { empty_state(keys, "No personal keys."); }
 	named_pager(keys, "keys_page", size_of(rows), page, 15);
 	passkey_card(board, user_id(), 1);
+	if admin_session() && update_script { update_card(board); }
 	return board;
 }
 

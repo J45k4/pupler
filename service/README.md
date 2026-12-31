@@ -47,13 +47,34 @@ reconnect OAuth clients.
 
 ## Update and back up
 
+On a stable release installed as a systemd user service, sign in as an
+administrator and open **Account settings → Account → Software updates**.
+Choose **Check for updates** to check the configured GitHub repository.
+When a newer stable release is available, choose **Update now** and confirm
+the version within five minutes. If the latest release changes, check again.
+
+Pupler starts a separate `systemd-run --user` unit so you can close the page.
+It verifies the release, stops the service for a cold backup, switches the
+`current` symlink, restarts Pupler and checks its health. The page reconnects
+after the restart. If the update fails, inspect `~/.pupler/update.log` and
+`journalctl --user -u pupler`. Previous releases and backups are retained.
+
+Set `PUPLER_WEB_UPDATES=0` in `~/.pupler/server.env` and restart the service
+to disable the controls. Source checkouts, local builds tagged `local-…`,
+standalone archives and containers use their deployment tools.
+
+For an existing v0.2.0 user service, use the terminal updater once to install
+a release with these controls. The original user unit can stay in place.
+Manual backup and update commands remain available.
+
 ```sh
 ~/.pupler/backup.sh
 ~/.pupler/update.sh
 ```
 
 The updater accepts the same release variables and `--no-start`. It takes a
-verified backup before switching releases. The browser has no update privileges.
+verified backup before switching releases. Use the terminal for a specific
+tag or a local archive.
 Manual backups restart a previously running service after the snapshot is safe.
 Protect backups since they include settings and any saved secrets.
 

@@ -1,13 +1,8 @@
 import "integrations/jobs.flex";
 import "routes.flex";
+import "updates.flex";
 
 fn method_error() { return fail(405, "Method not allowed."); }
-
-fn service_version() {
-	let version = h_getenv("PUPLER_VERSION");
-	if m_len(version) { return version; }
-	return "flexscript-dev";
-}
 
 fn account_collection(name, method, id, key_text) {
 	if !browser_session() { return denied(); }
@@ -22,20 +17,6 @@ fn account_collection(name, method, id, key_text) {
 		return nothing();
 	}
 	return method_error();
-}
-
-fn update_status(method) {
-	if !admin_session() { return denied(); }
-	if m_eq(method, "POST") { return fail(409, "Use the deployment tools to update this server."); }
-	if !reading() { return method_error(); }
-	let out = j_object();
-	j_add(out, "version", j_text(service_version()));
-	j_add(out, "supported", boolean(0));
-	j_add(out, "latest", nothing());
-	j_add(out, "available", boolean(0));
-	j_add(out, "status", nothing());
-	j_add(out, "check_error", nothing());
-	return out;
 }
 
 // A form supplies an already decoded body. JSON is parsed only after the
@@ -94,7 +75,7 @@ fn api_operation(method, path, subject, params, provided, registry) {
 		j_add(out, "version", j_text(service_version()));
 		return out;
 	}
-	if m_eq(path, "/api/update") { return update_status(method); }
+	if m_eq(path, "/api/update") { return update_status(method, body); }
 	if m_eq(path, "/api/offline/snapshot") { return offline_snapshot(); }
 	if m_eq(path, "/api/offline/sync") { return sync_offline(method, body); }
 	if m_eq(path, "/api/spending") {
