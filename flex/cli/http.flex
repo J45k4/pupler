@@ -90,7 +90,7 @@ fn cli_connect() {
 	if !r { return 0; }
 	let cookie = j_value(first(split(http_client_header(r, "Set-Cookie"), 59)));
 	http_client_free(r);
-	if !starts(cookie, "pupler_flex_session=") { return fail(401, "Missing session cookie."); }
+	if !starts(cookie, "pupler_flex_session=") && !starts(cookie, "pupler_session=") { return fail(401, "Missing session cookie."); }
 	cli_auth = m_cat("Cookie: ", cookie);
 	cli_session = 1;
 	return 1;

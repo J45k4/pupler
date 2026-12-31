@@ -16,10 +16,12 @@ The launcher builds with the Git-ignored `./flexscript` checkout. A fresh instan
 creates `pupler.flexdb` in the working directory. Set `DATA_PATH` to choose another
 existing directory. Complete first-admin setup on loopback before exposing the server.
 
-**Existing SQLite installation** — Stop writers, sync pending device changes and
+**Existing SQLite installation** — Sync pending device changes, stop writers and
 [back up and migrate the database](docs/deployment.md#migrate-an-existing-installation)
 before starting the native service. The importer keeps the original database and files.
-Sign in again, replace API keys and reconnect OAuth clients after migration.
+For an upgrade at the original origin, you can
+[retain credentials](docs/deployment.md#retain-credentials-on-the-same-service).
+A default import requires a new sign-in, replacement API keys and OAuth reconnection.
 
 ## Guides
 

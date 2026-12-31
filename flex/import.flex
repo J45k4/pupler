@@ -12,6 +12,7 @@ global sqlite_int = 0;
 global sqlite_text = 0;
 global sqlite_bytes = 0;
 global imported = 0;
+global same_instance = 0;
 
 fn sql_symbol(name) {
 	let ptr = ffi_symbol(sqlite, m_cat("sqlite3_", name));
@@ -171,6 +172,10 @@ fn sqlite_row(stmt, fields) {
 			value = j_text(text);
 			if starts(type, "timestamp") {
 				if size == 10 { text = m_cat(text, "T00:00:00Z"); }
+				// SQLite CURRENT_TIMESTAMP uses UTC with a space and no suffix.
+				if size == 19 && load8(text + 10) == 32 {
+					text = m_cat(m_slice(text, 10), m_cat("T", m_cat(text + 11, "Z")));
+				}
 				let time = instant(text);
 				if !valid_instant(time) { return fail(400, m_cat("Invalid timestamp in ", key(col))); }
 				if inventory_date(key(fields), key(col)) { value = j_text(text); }
@@ -192,9 +197,10 @@ fn sqlite_row(stmt, fields) {
 
 fn copy_table(fields) {
 	let name = key(fields);
-	// A new instance must not accept existing sessions, API keys, pending
-	// invitations, OAuth codes, access tokens or unfinished upload URLs.
-	if contains_word("user_sessions user_invites user_api_keys oauth_tokens oauth_authorizations mcp_uploads", name) { return 1; }
+	// Only a cutover at the original origin can retain bearer credentials.
+	// Keep used refresh tokens too, so rotation and replay checks still apply.
+	if contains_word("user_invites oauth_authorizations mcp_uploads", name) { return 1; }
+	if !same_instance && contains_word("user_sessions user_api_keys oauth_tokens", name) { return 1; }
 	let integer_id = m_eq(j_string(fields, "id"), "int");
 	let sql = m_buffer();
 	m_text(sql, "SELECT ");
@@ -291,14 +297,17 @@ fn import_snapshot(path, dest, files) {
 		m_print(2, m_cat(problem, "\n"));
 		return 1;
 	}
-	m_print(1, m_cat("Imported ", m_cat(m_int(imported), " records. New sign-in required.\n")));
+	let summary = " records. New sign-in required.\n";
+	if same_instance { summary = " records with existing credentials.\n"; }
+	m_print(1, m_cat("Imported ", m_cat(m_int(imported), summary)));
 	m_print(1, m_cat("Created ", m_cat(dest, "\n")));
 	return 0;
 }
 
 fn import_usage(fd) {
-	m_print(fd, "Usage: pupler-import SOURCE.db [NEW.flexdb [FILES_DIRECTORY]]\n");
+	m_print(fd, "Usage: pupler-import [--same-instance] SOURCE.db [NEW.flexdb [FILES_DIRECTORY]]\n");
 	m_print(fd, "       DATA_PATH=/path/to/data pupler-import --migrate\n");
+	m_print(fd, "--same-instance keeps API keys, sessions and OAuth tokens. Use only for the same service and origin.\n");
 	m_print(fd, "Stop all writers first. Defaults to pupler.flexdb and files/ beside SOURCE.db.\n");
 	return fd == 2;
 }
@@ -306,8 +315,16 @@ fn import_usage(fd) {
 fn main(argc, argv) {
 	// Use the same native importer for source execution, including large snapshots.
 	if mono_source_entry(load64(argv)) { return mono_native(argc, argv); }
-	if argc < 2 || argc > 4 { return import_usage(2); }
+	if argc < 2 || argc > 5 { return import_usage(2); }
 	let path = load64(argv + 8);
+	if m_eq(path, "--same-instance") {
+		if argc < 3 { return import_usage(2); }
+		same_instance = 1;
+		argv = argv + 8;
+		argc = argc - 1;
+		path = load64(argv + 8);
+	}
+	if argc > 4 { return import_usage(2); }
 	if m_eq(path, "--help") || m_eq(path, "-h") { return import_usage(1); }
 	if m_eq(path, "--migrate") {
 		if argc != 2 { return import_usage(2); }

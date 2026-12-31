@@ -14,7 +14,8 @@ and sharing. [Time tracking](#time-tracking-projects-and-clients) covers timers,
 time entries, shortcuts, reports, projects and clients.
 
 After [migrating from SQLite](deployment.md#migrate-an-existing-installation),
-sign in and reconnect each OAuth client to issue fresh tokens.
+sign in and reconnect each OAuth client to issue fresh tokens unless you
+[retained credentials on the same service](deployment.md#retain-credentials-on-the-same-service).
 Set `PUBLIC_ORIGIN=https://your-pupler-host` to the externally reachable origin.
 The reverse proxy must forward `/mcp`, `/oauth/*`, `/.well-known/*`, and the
 normal login, settings, and `/mcp/connections` routes to Pupler. Permit

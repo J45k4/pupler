@@ -126,6 +126,40 @@ fn run_migration() {
 		launch(target, 0, 0);
 		finish_case();
 	}
+	if begin_case("native / SQLite same-instance migration retains credentials and OAuth rotation only on request") {
+		seed_user(0);
+		let secret = enc_base64url(random_bytes(32), 32);
+		let token = m_cat("pupler_", secret);
+		let refresh = m_cat("prfr_", enc_base64url(random_bytes(32), 32));
+		sql(h_cat3("INSERT INTO user_sessions(user_id,token_hash,expires_at,created_at) VALUES (1,'",
+			h_sha_bytes(secret, m_len(secret)), "','2099-01-01T00:00:00Z','2026-01-01 00:00:00')"));
+		sql(h_cat3("INSERT INTO user_api_keys(user_id,name,key_hash,prefix,created_at) VALUES (1,'legacy','",
+			h_sha_bytes(token, m_len(token)), "','pupler_','2026-01-01T00:00:00Z')"));
+		sql("INSERT INTO oauth_clients VALUES ('client','Client','[]','2026-01-01T00:00:00Z')");
+		sql("INSERT INTO oauth_grants VALUES ('grant','client',1,'products:read','https://pupler.example.test/mcp','2026-01-01T00:00:00Z',NULL,NULL)");
+		sql(h_cat3("INSERT INTO oauth_tokens VALUES ('", h_sha_bytes(refresh, m_len(refresh)),
+			"','grant','refresh','2099-01-01T00:00:00Z',NULL)"));
+		close_sql();
+		let settings = pair("PUBLIC_ORIGIN", j_text("https://pupler.example.test"), "PUPLER_LEGACY_SESSION_COOKIE", j_text("1"));
+		let fields = pair("grant_type", j_text("refresh_token"), "client_id", j_text("client"));
+		add(fields, "refresh_token", j_text(refresh));
+		let old = m_cat("pupler_session=", secret);
+		check_import(0, 0);
+		launch(imported_file(), settings, 0);
+		session_check(old, 401);
+		http("GET", "/api/auth/session", 0, bearer(token), 401);
+		require_status(form("/oauth/token", fields, 0), 400);
+		stop_server();
+		let target = temp("same.flexdb");
+		success(run_test(h_args(importer_exe(), "--same-instance", sqlite_file(), target, 0, 0), "", 0));
+		launch(target, settings, 0);
+		session_check(old, 200);
+		session_check(m_cat("pupler_flex_session=", secret), 401);
+		http("GET", "/api/auth/session", 0, bearer(token), 200);
+		require_status(form("/oauth/token", fields, 0), 200);
+		require_status(form("/oauth/token", fields, 0), 400);
+		finish_case();
+	}
 	if begin_case("native / SQLite migration preserves sparse IDs, sequence high water marks, credentials and relations") {
 		new_sql(sqlite_file());
 		sql(h_cat3(

@@ -29,8 +29,9 @@ service, then enables it at login. To start at boot, configure systemd user
 lingering for the service account.
 
 Complete first-admin setup privately at [localhost:5995](http://localhost:5995).
-For a migrated installation, use an existing account, issue new API keys and
-reconnect OAuth clients.
+For a default migration, use an existing account, issue new API keys and
+reconnect OAuth clients. For a cutover at the original origin, you can
+[retain credentials](../docs/deployment.md#retain-credentials-on-the-same-service).
 
 ## Configuration
 

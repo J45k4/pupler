@@ -5,6 +5,7 @@ import "policy.flex";
 
 global viewer = 0;
 global session = 0;
+global session_name = 0;
 global api_key = 0;
 global cookie_header = 0;
 global csrf_seed = 0;
@@ -31,6 +32,8 @@ fn password_matches(user, password) {
 
 fn init_auth() {
 	m_assert(auth_crypto_init(), "libsodium is required");
+	session_name = "pupler_flex_session";
+	if m_eq(h_getenv("PUPLER_LEGACY_SESSION_COOKIE"), "1") { session_name = "pupler_session"; }
 	csrf_seed = token();
 	dummy_hash = password_hash(token(), 8);
 	m_assert(dummy_hash, "Cannot initialize password hashing");
@@ -47,7 +50,7 @@ fn denied() { return fail(403, "Permission denied."); }
 fn session_cookie(value, age) {
 	let attributes = "; Path=/; HttpOnly; SameSite=Strict; Max-Age=";
 	if starts(public_origin, "https://") { attributes = m_cat("; Secure", attributes); }
-	return m_cat("Set-Cookie: pupler_flex_session=", m_cat(value, m_cat(attributes, m_cat(age, "\r\n"))));
+	return m_cat(m_cat("Set-Cookie: ", m_cat(session_name, "=")), m_cat(value, m_cat(attributes, m_cat(age, "\r\n"))));
 }
 
 fn project_fields(row, fields) {
@@ -78,7 +81,7 @@ fn authenticate(cookies, authorization) {
 	cookie_header = "";
 	csrf = csrf_seed;
 	let key = auth_bearer(authorization, "pupler_");
-	let value = auth_cookie(cookies, "pupler_flex_session");
+	let value = auth_cookie(cookies, session_name);
 	let source = auth_source(authorization, key, auth_token_valid(value));
 	if source == 2 {
 		api_key = find_text("user_api_keys", "key_hash", digest(key));

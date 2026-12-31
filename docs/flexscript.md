@@ -146,13 +146,17 @@ valid instant one millisecond before the Unix epoch. An invalid date or
 an offset that puts the UTC instant outside the supported years aborts
 the import without publishing a destination.
 
-Sign in again after import. User sessions, invitations, personal API keys, OAuth
+Sign in again after a default import. Sessions, invitations, personal API keys, OAuth
 authorization requests and tokens, and unfinished MCP uploads are excluded.
 Issue new keys and reconnect clients to the trial origin. Passkeys remain bound
 to the relying-party domain on which they were enrolled. A passkey-only account
 for another domain will need a suitable invitation or password before local use.
 Pending changes in an older browser profile stay in that profile. Sync them before
 taking the backup if they need to be included.
+
+For a cutover at the original origin, see
+[retaining credentials on the same service](deployment.md#retain-credentials-on-the-same-service).
+The importer also recognizes SQLite UTC timestamps in `YYYY-MM-DD HH:MM:SS` format.
 
 ### Back up and restore FlexDB
 
@@ -350,6 +354,7 @@ rejects the obsolete `DB_PATH` option. Use `DATA_PATH` to set its data directory
 | `PORT` | HTTP port. Defaults to 5995. |
 | `BIND_ADDRESS` | IPv4 listener address. Defaults to loopback. |
 | `PUPLER_VERSION` | Version string set by the packaged launcher and container. |
+| `PUPLER_LEGACY_SESSION_COOKIE` | Set to `1` to use the v0.1.8 cookie name `pupler_session`. The default is `pupler_flex_session`. |
 | `PUBLIC_ORIGIN` | Stable HTTPS origin for a reverse proxy, OAuth URLs, invitations, Secure cookies and passkeys. HTTP is accepted only on loopback. |
 | `TRUSTED_PROXY_IPS` | Comma-separated proxy IP addresses trusted for forwarded client IPs in rate limits. Leave unset for direct access. |
 | `TZ` | Server default time zone. Browsers supply their own zone for local report periods. |

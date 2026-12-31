@@ -10,7 +10,7 @@ come from the Git-ignored `./flexscript` checkout.
 ```
 
 This runs the SDK and application proofs, checks negative controls, builds
-the server, importer and CLI, and runs all 243 cases with the
+the server, importer and CLI, and runs all 244 cases with the
 [Flexscript runner](../test/main.flex). Each case has a private working
 directory, fresh processes and loopback ports. SQLite fixtures use the
 [legacy schema](../test/fixtures/legacy.sql) and the real one-way importer.

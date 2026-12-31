@@ -41,11 +41,34 @@ schema. A schema mismatch, bad file or missing attachment stops the import.
 4. Compare record counts, timers, receipt totals and attachments. Check the
    original public origin and the administrator account before opening access.
    Stop the trial and point the service at the verified destination directory.
-5. Sign in again, create replacement personal API keys, reconnect OAuth clients
-   and reissue pending invitations. Password hashes, passkeys, clients and grants
-   transfer. Old sessions, keys, authorization codes and tokens, invitations and
-   unfinished upload URLs are excluded. Passkeys remain bound to their original
-   relying-party domain. Restore the original integration key before enabling jobs.
+5. With a default import, sign in again, create replacement personal API keys
+   and reconnect OAuth clients. Password hashes, passkeys, clients and grants
+   transfer. Passkeys remain bound to their original relying-party domain.
+   Restore the original integration key before enabling jobs.
+
+### Retain credentials on the same service
+
+For a final cutover at the original public origin, stop all writers, take a fresh
+backup and use the following import command in place of the default import above.
+
+```sh
+./run.sh import --same-instance "$snapshot/pupler.db" "$data/pupler.flexdb" "$snapshot/files"
+```
+
+This also copies personal API key hashes, sessions and OAuth access and refresh
+token hashes with their existing expiration, usage and revocation state. Only use
+this option for the original service. A second deployment with these records could
+accept the same credentials. Both modes exclude pending invitations, OAuth
+authorization requests and codes, and unfinished upload URLs.
+
+Keep the same `PUBLIC_ORIGIN` and `PUPLER_ENCRYPTION_KEY`. To keep v0.1.8
+browser sessions working, set `PUPLER_LEGACY_SESSION_COOKIE=1` on the server
+before startup. The server then reads and issues only `pupler_session` cookies.
+For the user service, put these settings in the private `~/.pupler/server.env`
+or retain existing systemd drop-ins. The installer replaces the main unit.
+Enable scheduled imports with `PUPLER_FLEX_JOBS=1` if they were in use.
+
+### Rollback
 
 Rollback to the previous version requires its original SQLite database, files
 and configuration. FlexDB writes do not flow back to SQLite. If users have
