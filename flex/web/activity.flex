@@ -86,20 +86,7 @@ fn list_footer(card, name, list, pending, complete, removed) {
 // Keep filters only on the dedicated list page. The board and sharing
 // page use their own unrelated "page" for lists and members.
 fn filtered_todo_url(id, omit) {
-	let out = m_buffer();
-	m_text(out, list_items_url("todo_lists", id));
-	let i = 0;
-	while i < web_field_count {
-		let col = web_field_name(i);
-		if !contains_word("todo_list_id page", col) && !m_eq(omit, col) {
-			m_text(out, "&");
-			m_text(out, enc_url_component(col));
-			m_text(out, "=");
-			m_text(out, enc_url_component(web_field_value(i)));
-		}
-		i = i + 1;
-	}
-	return m_data(out);
+	return feed_url(list_items_url("todo_lists", id), m_cat("todo_list_id ", omit));
 }
 
 // select_rows checks account and list access before paging. Share one
@@ -139,26 +126,19 @@ fn todo_feed(card, list, rows, board) {
 	}
 	if page > 1 { link(card, "Back to first task", url, "text-link"); }
 	let feed = box(card, "todo-feed");
-	let batch = box(feed, "todo-batch");
-	attr(batch, "data-todo-page", m_int(page));
+	let batch = feed_batch(feed, m_cat("todos-", m_int(id)), page, "todo-batch");
 	let window = page_init(m_take(32), (page - 1) * limit, limit);
 	let open = todo_section(batch, rows, id, 1, window);
 	let done = todo_section(batch, rows, id, 2, window);
 	let archived = todo_section(batch, rows, id, 3, window);
 	let total = open + done + archived;
-	attr(feed, "data-todo-list", m_int(id));
-	attr(feed, "data-todo-pages", m_int((total + limit - 1) / limit));
 	if board && total {
 		attr(feed, "role", "region");
 		attr(feed, "aria-label", field(list, "name"));
 		attr(feed, "tabindex", "0");
 	}
 	if !total { empty_state(batch, "No tasks to show."); }
-	if page * limit < total {
-		let next_page = m_int(page + 1);
-		let more = link(feed, "Load more tasks", m_cat(url, m_cat("&page=", next_page)), "text-link todo-more");
-		attr(more, "data-more-todos", next_page);
-	}
+	feed_more(feed, url, page, limit, total, "tasks");
 	if board { list_footer(card, "todo_lists", list, open, done, archived); }
 	return feed;
 }

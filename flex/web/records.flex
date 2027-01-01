@@ -130,6 +130,7 @@ fn related(parent, name, col, id) {
 		link(head, "+ Add", m_cat(path, m_cat("/new", filter)), "text-link");
 	}
 	if m_eq(name, "todos") { return todo_feed(card, get("todo_lists", id), select_rows(name, 0), 0); }
+	if m_eq(name, "receipts") { return related_receipts(card, id, m_cat(path, filter)); }
 	let rows = scan(name);
 	let n = count(rows);
 	let i = 0;
@@ -382,7 +383,7 @@ fn record_page(parent, name, part) {
 	else if j_get(columns(name), main_field(name)) { search_box(parent, m_cat("Search ", text)); }
 	let selected = select_rows(name, 1);
 	if problem { return 0; }
-	if m_eq(name, "receipts") && receipt_board(parent, selected) { return parent; }
+	if m_eq(name, "receipts") { return receipt_board(parent, selected); }
 	let page = page_number(size_of(selected), 20);
 	let i = (page - 1) * 20;
 	let card = box(parent, "card records");

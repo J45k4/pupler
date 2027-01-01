@@ -81,15 +81,15 @@
 
 	// The next page is also a regular link, including the current filters.
 	// Only attach its rows if they still belong to this session and revision.
-	const todoObserver = window.IntersectionObserver && new IntersectionObserver(entries => {
-		for (const entry of entries) if (entry.isIntersecting) loadTodos(entry.target)
+	const feedObserver = window.IntersectionObserver && new IntersectionObserver(entries => {
+		for (const entry of entries) if (entry.isIntersecting) loadMore(entry.target)
 	}, { rootMargin: "240px 0px", scrollMargin: "200px 0px" })
 
-	async function loadTodos(link) {
+	async function loadMore(link) {
 		if (!link.isConnected || link.hasAttribute("aria-busy")) return
-		todoObserver?.unobserve(link)
+		feedObserver?.unobserve(link)
 		link.setAttribute("aria-busy", "true")
-		link.textContent = "Loading tasks…"
+		link.textContent = "Loading…"
 		try {
 			const response = await fetch(link.href, { cache: "no-store", signal: AbortSignal.timeout?.(15000) })
 			if (!link.isConnected) return
@@ -104,60 +104,65 @@
 				await refresh()
 				return
 			}
-			const feed = incoming.querySelector("[data-todo-list]")
-			const batch = feed?.querySelector("[data-todo-page]")
-			if (feed?.dataset.todoList !== link.parentElement.dataset.todoList || batch?.dataset.todoPage !== link.dataset.moreTodos) throw new Error()
+			// A board batch can contain several more independent scroll areas.
+			const id = link.parentElement.dataset.feed
+			const feed = incoming.querySelector('[data-feed="' + id + '"]')
+			const batch = feed?.querySelector(":scope > [data-feed-page]")
+			if (batch?.dataset.feedPage !== link.dataset.feedMore) throw new Error()
 			prepare(batch)
-			const more = feed.querySelector("[data-more-todos]")
+			const more = feed.querySelector(":scope > [data-feed-more]")
 			if (!link.nextElementSibling && more) {
 				link.after(more)
-				todoObserver?.observe(more)
+				feedObserver?.observe(more)
 			}
 			const focused = document.activeElement === link
 			link.replaceWith(batch)
+			mountFeeds(batch)
 			if (focused) batch.querySelector("input[type=checkbox], a")?.focus({ preventScroll: true })
 		} catch { /* A failed request can be retried from the same link. */ }
 		finally {
 			if (link.isConnected) {
 				link.removeAttribute("aria-busy")
-				link.textContent = "Couldn’t load tasks. Retry"
+				link.textContent = "Couldn’t load more. Retry"
 			}
 		}
 	}
 
-	// A live update can move tasks between sections or revoke access. Keep
-	// the space of previously loaded batches, then fetch only those in view.
-	function keepTodoPositions(incoming) {
-		const positions = new Map()
-		for (const old of root().querySelectorAll("[data-todo-list]")) {
-			const id = old.dataset.todoList
-			const feed = incoming.querySelector('[data-todo-list="' + id + '"]')
-			if (!feed) continue
-			positions.set(id, old.scrollTop)
-			const more = feed.querySelector("[data-more-todos]")
-			if (!more) continue
-			const url = new URL(more.getAttribute("href"), location.href)
-			for (const batch of old.querySelectorAll("[data-todo-page]")) {
-				if (batch.dataset.todoPage !== more.dataset.moreTodos) continue
-				const slot = more.cloneNode(true)
-				slot.dataset.todoPage = batch.dataset.todoPage
-				slot.style.height = batch.getBoundingClientRect().height + "px"
-				more.before(slot)
-				if (slot.dataset.todoPage === feed.dataset.todoPages) { more.remove(); break }
-				more.dataset.moreTodos = Number(slot.dataset.todoPage) + 1
-				url.searchParams.set("page", more.dataset.moreTodos)
-				more.href = url.href
+	// Remember geometry, never stale rows. A later board batch may bring
+	// back a scrolled receipt column well after the first page refreshes.
+	const feedPositions = new Map()
+	function rememberFeeds() {
+		for (const feed of root().querySelectorAll("[data-feed]")) {
+			const heights = new Map()
+			for (const batch of feed.querySelectorAll(":scope > [data-feed-page]")) {
+				heights.set(batch.dataset.feedPage, batch.getBoundingClientRect().height)
 			}
+			feedPositions.set(feed.dataset.feed, { top: feed.scrollTop, heights })
 		}
-		return positions
 	}
 
-	function mountTodos(view, positions) {
-		todoObserver?.disconnect()
-		for (const feed of view.querySelectorAll("[data-todo-list]")) {
-			feed.scrollTop = positions?.get(feed.dataset.todoList) ?? 0
-			for (const link of feed.querySelectorAll("[data-more-todos]")) todoObserver?.observe(link)
+	function mountFeeds(view) {
+		for (const feed of view.querySelectorAll("[data-feed]")) {
+			const saved = feedPositions.get(feed.dataset.feed)
+			if (!saved) continue
+			feedPositions.delete(feed.dataset.feed)
+			const more = feed.querySelector(":scope > [data-feed-more]")
+			if (more) {
+				const url = new URL(more.href)
+				while (saved.heights.has(more.dataset.feedMore)) {
+					const slot = more.cloneNode(true)
+					slot.dataset.feedPage = more.dataset.feedMore
+					slot.style.height = saved.heights.get(slot.dataset.feedPage) + "px"
+					more.before(slot)
+					if (slot.dataset.feedPage === feed.dataset.feedPages) { more.remove(); break }
+					more.dataset.feedMore = Number(slot.dataset.feedPage) + 1
+					url.searchParams.set("page", more.dataset.feedMore)
+					more.href = url.href
+				}
+			}
+			feed.scrollTop = saved.top
 		}
+		for (const link of view.querySelectorAll("[data-feed-more]")) feedObserver?.observe(link)
 	}
 
 	// Keep local drafts across updates in another tab. Match by action,
@@ -273,9 +278,9 @@
 					const previous = root().querySelector('details[data-branch="' + branch.dataset.branch + '"]')
 					if (previous) branch.open = previous.open
 				}
-				const columns = new Map([...root().querySelectorAll(".receipt-column")].map(c => [c.dataset.dest, c.scrollTop]))
 				const sameAccess = incoming.dataset.access === root().dataset.access
-				const todoPositions = sameAccess ? keepTodoPositions(incoming) : null
+				if (sameAccess) rememberFeeds()
+				else feedPositions.clear()
 				const drafts = new Map(sameAccess ? [...root().querySelectorAll("form[data-draft]")].map(f => [draftKey(f), f]) : [])
 				const focused = document.activeElement
 				const cursor = focused?.selectionStart
@@ -298,10 +303,10 @@
 					nextUpdates.replaceWith(updates)
 				}
 				window.puplerMap.dispose()
+				feedObserver?.disconnect()
 				root().replaceWith(incoming)
-				mountTodos(incoming, todoPositions)
+				mountFeeds(incoming)
 				if (!updates) mountUpdates(nextUpdates)
-				for (const column of incoming.querySelectorAll(".receipt-column")) column.scrollTop = columns.get(column.dataset.dest) ?? 0
 				mountCalendar(incoming, position)
 				window.puplerDevice?.refresh()
 				window.puplerMap.mount(incoming, notice)
@@ -633,10 +638,10 @@
 	})
 
 	document.addEventListener("click", e => {
-		const more = e.target.closest("[data-more-todos]")
+		const more = e.target.closest("[data-feed-more]")
 		if (more && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
 			e.preventDefault()
-			loadTodos(more)
+			loadMore(more)
 			return
 		}
 		const adjust = e.target.closest("[data-shift], [data-seconds], [data-previous]")
@@ -655,7 +660,7 @@
 	secret.querySelector("button").onclick = () => secret.close()
 	secret.onclose = () => { secret.querySelector("code").textContent = "" }
 	prepare(root())
-	mountTodos(root())
+	mountFeeds(root())
 	mountUpdates(root().querySelector("[data-updates]"))
 	mountCalendar(root())
 	updateZone()

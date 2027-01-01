@@ -182,10 +182,11 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .list-card .todo-feed { max-height: clamp(14rem, 55dvh, 32rem); overflow-y: auto; scrollbar-width: thin }
 .todo-feed .list-item { padding-inline: .35rem }
 .todo-batch:first-child > .list-item:first-child { padding-top: .35rem }
-[data-todo-page] + .todo-batch > .list-item:first-child { padding-top: .89rem; border-top: 1px solid var(--line) }
-[data-todo-page] + .todo-batch > [data-continued] { display: none }
+[data-feed-page] + .todo-batch > .list-item:first-child,
+[data-feed-page] + .receipt-batch > .record:first-child { padding-top: .89rem; border-top: 1px solid var(--line) }
+[data-feed-page] + .todo-batch > [data-continued] { display: none }
 .todo-section { margin: 0; padding: .6rem .35rem; font-size: .88rem; font-weight: 650; color: var(--quiet); background: var(--wash) }
-.todo-more { display: flex; justify-content: center; align-items: center; min-height: 2.8rem; border-top: 1px solid var(--line) }
+.feed-more { display: flex; justify-content: center; align-items: center; min-height: 2.8rem; border-top: 1px solid var(--line) }
 .quantity { font-size: .86rem; color: var(--quiet) }
 .list-footer { margin-top: auto; padding-top: .9rem; border-top: 1px solid var(--line) }
 .list-footer .text-link { margin-left: auto }
@@ -323,12 +324,16 @@ input::file-selector-button { font: inherit; margin-right: .9rem; border: none; 
 .report-view:not([hidden]), #device-report { display: contents }
 #device .meter-row { grid-template-columns: minmax(5rem, 1fr) 1fr auto }
 #device .tabs { gap: clamp(.85rem, 4vw, 1.35rem) }
+.receipt-groups { display: grid; gap: 1.15rem; grid-template-columns: minmax(0, 1fr) }
 .receipt-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.15rem; align-items: start }
-.receipt-column { max-height: 74vh; overflow-y: auto; padding-top: 0; overscroll-behavior: contain }
+.receipt-board:not(:first-child) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)) }
+.receipt-column { max-height: max(25rem, 74dvh) }
+.receipt-column .receipt-feed { overflow-y: auto; scrollbar-width: thin; border-block: 1px solid var(--line); padding-right: .4rem }
+.receipt-column .receipt-batch:first-child > .record:first-child { padding-top: .89rem }
+.receipt-feed :focus-visible { outline-offset: -3px }
 .receipt-head { display: grid; gap: .48rem }
 .receipt-head .number { color: var(--green); font-size: 1.1rem; white-space: normal }
 .receipt-head .row-title { font-size: 1.16rem; letter-spacing: -.02em; flex: 1 }
-.receipt-column .receipt-head { position: sticky; top: 0; background: #fffefa; padding: 1.2rem 0 .95rem; margin-bottom: -1.05rem }
 .receipt-column .record { flex-wrap: wrap; gap: .55rem }
 .receipt-column .row-main { flex-basis: 7rem }
 .receipt-column .number { white-space: normal; overflow-wrap: anywhere }

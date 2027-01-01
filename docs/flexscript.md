@@ -216,6 +216,12 @@ current project name. Escape cancels that search. You can start without
 a project and assign one before stopping. Offline search uses work saved on
 the device. Project merges offer only eligible source projects.
 
+On **Receipts**, scroll inside a group to see older purchases or scroll
+down the board to see more groups. **View all**, **All receipts** and the
+receipt list on a group's details page load more rows as you scroll.
+Store, group and date filters carry over. Counts and currency totals cover
+the entire filtered result. You can also follow the **Load more** link.
+
 Drag a receipt to another group or move an item or container onto another
 container. Drop inventory on **All locations** to unassign it. On a phone,
 open the record and change the corresponding group or container field. Use

@@ -305,6 +305,40 @@ fn page_first(array, page, per_page) {
 	return item;
 }
 
+// The base URL fixes the list or view. Keep the remaining filters and
+// sort order across batches, replacing the containing page's own number.
+fn feed_url(base, omit) {
+	let out = m_buffer();
+	m_text(out, base);
+	let i = 0;
+	while i < web_field_count {
+		let col = web_field_name(i);
+		if !m_eq(col, "page") && !contains_word(omit, col) {
+			m_text(out, "&");
+			m_text(out, enc_url_component(col));
+			m_text(out, "=");
+			m_text(out, enc_url_component(web_field_value(i)));
+		}
+		i = i + 1;
+	}
+	return m_data(out);
+}
+
+// Each scrollable list has its own identity, even when several share a page.
+// The next batch is also a regular, filtered page for keyboard and link users.
+fn feed_batch(feed, key, page, style) {
+	attr(feed, "data-feed", key);
+	return attr(box(feed, style), "data-feed-page", m_int(page));
+}
+
+fn feed_more(feed, url, page, limit, total, what) {
+	if page * limit >= total { return 0; }
+	attr(feed, "data-feed-pages", m_int((total + limit - 1) / limit));
+	let next_page = m_int(page + 1);
+	let more = link(feed, m_cat("Load more ", what), m_cat(url, m_cat("&page=", next_page)), "text-link feed-more");
+	return attr(more, "data-feed-more", next_page);
+}
+
 fn search_box(parent, placeholder) { return search_form(parent, placeholder, web_path); }
 
 fn search_form(parent, placeholder, clear) {
