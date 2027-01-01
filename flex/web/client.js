@@ -279,8 +279,8 @@
 				const drafts = new Map(sameAccess ? [...root().querySelectorAll("form[data-draft]")].map(f => [draftKey(f), f]) : [])
 				const focused = document.activeElement
 				const cursor = focused?.selectionStart
-				// A cleared quick-add field still needs its own list's form after a refresh.
-				if (sameAccess && focused?.hasAttribute("data-keep-focus")) drafts.set(draftKey(focused.form), focused.form)
+				// Keep focus in a cleared quick-add field or a project search, even before a selection.
+				if (sameAccess && focused?.form && focused.matches("[data-keep-focus], [role=combobox]")) drafts.set(draftKey(focused.form), focused.form)
 				for (const f of incoming.querySelectorAll("form")) {
 					const draft = drafts.get(draftKey(f))
 					if (!draft) continue
@@ -381,34 +381,9 @@
 		}
 	})
 
-	function suggestDescriptions(el) {
-		const project = el?.form?.elements.project_id
-		if (!el?.list || !project) return
-		const projectId = project.value
-		const q = el.value
-		clearTimeout(el.searchDelay)
-		el.list.replaceChildren()
-		if (!projectId) return
-		el.searchDelay = setTimeout(async () => {
-			const params = new URLSearchParams({ view: "descriptions", project_id: projectId, q, user_id: root().dataset.user })
-			try {
-				const response = await fetch("/api/time-entries?" + params)
-				if (!response.ok) return
-				const rows = await response.json()
-				if (!el.isConnected || q !== el.value || project.value !== projectId) return
-				el.list.replaceChildren(...rows.map(row => new Option(row.text, row.text)))
-			} catch { /* The timer also works without suggestions. */ }
-		}, 200)
-	}
-
-	document.addEventListener("focusin", e => {
-		if (e.target.hasAttribute("data-descriptions")) suggestDescriptions(e.target)
-	})
-
 	document.addEventListener("input", e => {
 		const el = e.target
-		if (el.form && !el.dataset.toggle) el.form.dataset.draft = "true"
-		if (el.hasAttribute("data-descriptions")) suggestDescriptions(el)
+		if (el.form && !el.dataset.toggle && !el.hasAttribute("data-project-search")) el.form.dataset.draft = "true"
 		if (!el.dataset.lookup) return
 		clearTimeout(el.searchDelay)
 		el.searchDelay = setTimeout(async () => {
@@ -448,7 +423,6 @@
 			mode.value = "custom"
 		}
 		if (e.target.name === "year") e.target.form.requestSubmit()
-		if (e.target.name === "project_id") suggestDescriptions(e.target.form?.querySelector("[data-descriptions]"))
 		if (e.target.dataset.toggle) e.target.form.requestSubmit()
 	})
 

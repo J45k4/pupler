@@ -308,6 +308,7 @@ fn record_actions(parent, name, row) {
 		attr(merge, "data-confirm", "Move all time entries here and archive the source project?");
 		let sel = ref_select(merge, "project_id", "", 1);
 		attr(sel, "name", "source_id");
+		attr(sel, "data-merge-target", field(row, "id"));
 		attr(sel, "aria-label", "Source project");
 		submit(merge, "Merge into this project", "quiet");
 	}

@@ -205,12 +205,16 @@ There is no reverse importer or automatic cutover.
 | Accounts | Passwords, invitations, passkeys, sessions, API keys, user administration and OAuth connections |
 | Integrations | MCP at `/mcp`, OAuth discovery and consent, receipt uploads, Clockify configuration, imports, schedules and job events |
 
-On **Timer** and **Overview**, type any combination of words from a client,
-project or past description. A clock marks a previous description or pin.
-Selecting it fills in both the project and editable description. A folder
-selects just the project. To keep a new description while looking for a
-project, select **Choose project**. You can also start without a project
-and assign one before stopping. Offline search uses work saved on the device.
+**Timer**, **Overview** and the time entry editor share one search field.
+Type words from a client, project or past description in any order. Exact
+project names and prefixes come first in the project results. Click a result
+or use the arrow keys and Enter. A clock marks a previous description or pin
+and fills in both fields. A folder changes just the project.
+
+To keep a description while searching, click **Choose project** or the
+current project name. Escape cancels that search. You can start without
+a project and assign one before stopping. Offline search uses work saved on
+the device. Project merges offer only eligible source projects.
 
 Drag a receipt to another group or move an item or container onto another
 container. Drop inventory on **All locations** to unassign it. On a phone,

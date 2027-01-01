@@ -3,7 +3,7 @@ monoSyncShell({
 	name: "pupler-flex",
 	revision,
 	files: [
-		"/offline", "/style.css", "/favicon.png", "/device.js", "/offline/device-store.js", "/offline/device-model.js", "/timer-picker.js",
+		"/offline", "/style.css", "/favicon.png", "/device.js", "/offline/device-store.js", "/offline/device-model.js", "/offline/timer-picker.js",
 		"/flexscript/libs/monolith/sync.js", "/flexscript/libs/monolith/sync-store.js", "/flexscript/libs/monolith/sync-decisions.js",
 	],
 	fallback: "/offline",

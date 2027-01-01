@@ -1,6 +1,6 @@
 import { calendarBounds, deviceAccess, deviceReport, eligible, fromFields, viewOf } from "./offline/device-model.js"
 import { deactivate, discard, readState, refreshSnapshot, retry, save, start, sync } from "./offline/device-store.js"
-import { mountTimerPicker, savedTimerOptions } from "./timer-picker.js"
+import { mountProjectPicker, mountTimerPicker, savedTimerOptions } from "./offline/timer-picker.js"
 
 const device = document.querySelector("#device")
 let account = document.querySelector("[data-account]")?.dataset.account
@@ -119,44 +119,47 @@ function tick() {
 	for (const node of device.querySelectorAll("[data-timer]")) node.textContent = duration(Date.now() - Date.parse(node.dataset.timer))
 }
 
-function mountOnlineTimer() {
-	const form = document.querySelector("form[data-timer-start]")
-	if (!form) return
-	mountTimerPicker(form, async (query, signal) => {
-		if (navigator.onLine) {
-			const path = "/api/time-entries?view=timer-options&" + new URLSearchParams(query)
-			const response = await fetch(path, { signal, cache: "no-store" }).catch(() => null)
-			if (response?.ok) return response.json()
-			if (response || signal.aborted) throw new Error("Search unavailable")
-		}
-		if (!state || state.snapshot.account !== account || !sameAccess()) throw new Error("No saved data")
-		return savedTimerOptions(viewOf(state), query)
-	})
+async function loadTimerOptions(query, signal) {
+	if (navigator.onLine) {
+		const path = "/api/time-entries?view=timer-options&" + new URLSearchParams(query)
+		const response = await fetch(path, { signal, cache: "no-store" }).catch(() => null)
+		if (response?.ok) return response.json()
+		if (response || signal.aborted) throw new Error("Search unavailable")
+	}
+	if (!state || state.snapshot.account !== account || !sameAccess()) throw new Error("No saved data")
+	return savedTimerOptions(viewOf(state), query)
+}
+
+function mountOnlinePickers() {
+	for (const picker of document.querySelectorAll("[data-timer-picker]")) mountTimerPicker(picker, loadTimerOptions)
+	for (const project of document.querySelectorAll("select[data-merge-target]")) mountProjectPicker(project, loadTimerOptions)
 }
 
 function timeForm(parent, data, entry) {
 	const form = element(parent, "form", "stack")
-	const description = field(form, entry ? "What are you working on?" : "Client, project or description", entry?.description)
-	const project = element(form, entry ? "select" : "input")
+	const picker = entry ? element(form, "div", "entry-picker") : form
+	picker.dataset.timerPicker = ""
+	const description = field(picker, "Client, project or description", entry?.description)
+	description.name = "description"
+	const project = element(picker, "input")
+	project.type = "hidden"
+	project.name = "project_id"
+	const controls = element(picker, "div", "timer-controls")
 	let from, to
 	if (entry) {
-		project.setAttribute("aria-label", "Project")
-		project.add(new Option("No project", ""))
-		for (const row of data.projects) {
-			if (!row.archived_at || entry.project_id === row.id) project.add(new Option(row.name, row.id, false, row.id === entry.project_id))
+		if (entry.project_id) {
+			const row = data.projects.find(p => p.id === entry.project_id)
+			const client = data.clients.find(c => c.id === row?.client_id)
+			project.value = entry.project_id
+			project.dataset.label = [row?.name, client?.name].filter(Boolean).join(" · ") || "#" + entry.project_id
 		}
 		from = field(form, "Start · d.m.yyyy hh:mm", dateTime(entry.started_at))
 		to = field(form, "End · d.m.yyyy hh:mm", dateTime(entry.ended_at))
-	} else {
-		form.dataset.timerStart = ""
-		description.name = "description"
-		project.type = "hidden"
-		project.name = "project_id"
-	}
-	const actions = element(form, "div", entry ? "actions" : "timer-controls")
+	} else form.dataset.timerStart = ""
+	const actions = entry ? element(form, "div", "actions") : controls
 	element(actions, "button", "primary", entry ? entry.id ? "Save changes" : "Add entry" : "Start timer")
 	if (entry) button(actions, "Cancel", () => { editing = null; creating = false; render() })
-	else mountTimerPicker(form, query => savedTimerOptions(data, query))
+	mountTimerPicker(picker, query => savedTimerOptions(data, query))
 	handler(form, "submit", async () => {
 		const body = { project_id: Number(project.value) || null, description: description.value.trim() || null }
 		if (entry) {
@@ -511,7 +514,7 @@ async function submit(form, fields) {
 }
 
 function refresh() {
-	mountOnlineTimer()
+	mountOnlinePickers()
 	updateStatus()
 	pendingReport()
 	if (navigator.onLine) void refreshSnapshot(document.querySelector("[data-account]")?.dataset.access).catch(() => {})
@@ -555,7 +558,7 @@ async function refreshDevice() {
 }
 
 async function boot() {
-	mountOnlineTimer()
+	mountOnlinePickers()
 	if (!device && !account) {
 		if (location.pathname === "/login") await deactivate()
 		return

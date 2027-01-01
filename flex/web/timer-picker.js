@@ -1,6 +1,12 @@
+function nameRank(title, phrase) {
+	if (title === phrase) return 0
+	return title.startsWith(phrase) ? 1 : 2
+}
+
 // Match the timer-options view against the saved and pending work on this device.
 export function savedTimerOptions(data, { q = "", offset = 0, limit = 10, projects_only = false }) {
-	const terms = q.trim().toLowerCase().split(/\s+/)
+	const phrase = q.trim().toLowerCase()
+	const terms = phrase.split(/\s+/)
 	const clients = new Map(data.clients.map(row => [row.id, row.name]))
 	const active = new Map()
 	for (const { id, name, client_id, archived_at } of data.projects) {
@@ -11,6 +17,10 @@ export function savedTimerOptions(data, { q = "", offset = 0, limit = 10, projec
 		return terms.every(term => label.includes(term))
 	}
 	const projects = [...active.values()].filter(matches).sort((a, b) => {
+		if (phrase) {
+			const diff = nameRank(a.project.toLowerCase(), phrase) - nameRank(b.project.toLowerCase(), phrase)
+			if (diff) return diff
+		}
 		if (a.project === b.project) return a.project_id - b.project_id
 		return a.project < b.project ? -1 : 1
 	})
@@ -52,8 +62,8 @@ export function timerChoices({ projects, descriptions }, query) {
 	const phrase = query.toLowerCase().trim().replace(/\s+/g, " ")
 	function rank(row) {
 		const title = (row.description || row.project).toLowerCase()
-		if (title === phrase) return 0
-		if (title.startsWith(phrase)) return 1
+		const priority = nameRank(title, phrase)
+		if (priority < 2) return priority
 		if ([title, row.project, row.client].some(text => text?.toLowerCase().includes(phrase))) return 2
 		return 3
 	}
@@ -92,25 +102,100 @@ function projectLabel(row) {
 	return [row.project, row.client].filter(Boolean).join(" · ") || "No project"
 }
 
-function optionLabel(row) {
+function optionLabel(row, groups) {
 	const text = element("span", "timer-option-text")
 	text.append(element("strong", "", row.description || row.project))
 	const detail = row.description ? projectLabel(row) : row.client
 	if (detail) text.append(element("small", "", detail))
-	return [icon(!row.description), text]
+	const parts = [icon(!row.description), text]
+	if (!row.project_id) return parts
+
+	// Client names can be private. Disambiguate identical visible labels
+	// across pages, without numbering multiple descriptions of one project.
+	const label = projectLabel(row).toLowerCase()
+	if (!groups.has(label)) groups.set(label, { ids: new Set(), numbers: [] })
+	const group = groups.get(label)
+	group.ids.add(row.project_id)
+	const number = element("small", "timer-option-id", "#" + row.project_id)
+	number.hidden = group.ids.size === 1
+	if (number.hidden) group.numbers.push(number)
+	else for (const previous of group.numbers.splice(0)) previous.hidden = false
+	parts.push(number)
+	return parts
 }
 
-export function mountTimerPicker(form, load) {
+// Keep the initial selection, including an archived project, but allow a
+// search result outside the native fallback's first 65 options to be saved.
+function projectField(control) {
+	if (control.tagName !== "SELECT") return control
+	const project = element("input", "")
+	project.type = "hidden"
+	project.name = control.name
+	project.value = control.value
+	project.dataset.label = control.selectedOptions[0]?.text ?? ""
+	const lookup = control.nextElementSibling
+	if (lookup?.matches("[data-lookup]")) lookup.remove()
+	control.replaceWith(project)
+	return project
+}
+
+function assignProject(project, row) {
+	project.value = row.project_id ?? ""
+	project.dataset.label = projectLabel(row)
+	project.form.dataset.draft = "true"
+}
+
+// The merge form takes a project ID, never a free-form description.
+export function mountProjectPicker(controlField, load) {
+	const target = Number(controlField.dataset.mergeTarget)
+	const project = projectField(controlField)
+	const field = element("div", "timer-field project-field")
+	const input = element("input", "")
+	input.setAttribute("aria-label", controlField.getAttribute("aria-label"))
+	input.spellcheck = false
+	input.required = controlField.required
+	input.dataset.projectSearch = ""
+	const remove = control("timer-remove", "Remove project")
+	remove.textContent = "×"
+	project.before(field)
+	field.append(input, remove)
+
+	function restore() {
+		input.value = project.value ? project.dataset.label : ""
+		input.placeholder = "Search projects or clients"
+		input.setCustomValidity(project.value ? "" : "Choose a source project.")
+		input.title = input.value
+		remove.hidden = !project.value
+		if (input === document.activeElement) input.select()
+	}
+
+	async function sources(query, signal) {
+		const page = await load(query, signal)
+		return { ...page, projects: page.projects.filter(row => row.project_id !== target) }
+	}
+
+	restore()
+	const menu = mountOptions(input, field, sources, { select: row => assignProject(project, row), restore })
+	input.addEventListener("input", () => { remove.hidden = !project.value || !!input.value })
+	remove.addEventListener("click", () => {
+		input.focus()
+		assignProject(project, {})
+		menu.close()
+	})
+}
+
+export function mountTimerPicker(picker, load) {
+	const form = picker.closest("form")
 	const input = form.elements.description
 	if (input.hasAttribute("aria-controls")) return
-	const project = form.elements.project_id
+	const controls = picker.querySelector(".timer-controls")
+	const project = projectField(form.elements.project_id)
 	const placeholder = input.placeholder
 	const label = "Search clients, projects or descriptions, or type a new description"
 	const field = element("div", "timer-field")
-	const toggle = control("timer-toggle", "Show timer options")
-	toggle.tabIndex = -1
 	input.before(field)
-	field.append(input, toggle)
+	field.append(input)
+	input.setAttribute("aria-label", label)
 
 	const assignment = element("div", "timer-assignment")
 	const choose = control("timer-choose", "Choose project")
@@ -120,35 +205,88 @@ export function mountTimerPicker(form, load) {
 	remove.hidden = true
 	choose.append(icon(true), name)
 	assignment.append(choose, remove)
-	form.querySelector(".timer-controls").prepend(assignment)
-
-	const popup = element("div", "timer-popup")
-	const list = element("div", "timer-options")
-	const status = element("div", "timer-hint")
-	status.setAttribute("role", "status")
-	list.id = "timer-options"
-	list.setAttribute("role", "listbox")
-	list.setAttribute("aria-label", "Timer options")
-	popup.append(list, status)
-	popup.hidden = true
-	form.append(popup)
-	input.autocomplete = "off"
-	input.setAttribute("role", "combobox")
-	input.setAttribute("aria-label", label)
-	input.setAttribute("aria-autocomplete", "list")
-	input.setAttribute("aria-expanded", "false")
-	input.setAttribute("aria-controls", list.id)
+	controls.prepend(assignment)
 
 	// A project-only search temporarily borrows the description field.
 	// Restore its text even if the user tabs away or submits mid-search.
 	let held = null
+	let description = input.value
+	input.addEventListener("focus", () => {
+		if (held === null && input.getAttribute("aria-expanded") !== "true") description = input.value
+	})
+	function restore() {
+		if (held === null) return
+		description = input.value = held
+		held = null
+		delete input.dataset.projectSearch
+		input.placeholder = project.value ? "What are you working on?" : placeholder
+		input.setAttribute("aria-label", label)
+	}
+
+	function display() {
+		name.textContent = project.value ? project.dataset.label : "Choose project"
+		choose.title = project.value ? "Change project · " + name.textContent + " · #" + project.value : name.textContent
+		choose.setAttribute("aria-label", choose.title)
+		remove.hidden = !project.value
+		input.placeholder = project.value ? "What are you working on?" : placeholder
+	}
+
+	function select(row) {
+		if (held === null) description = input.value = row.description ?? description
+		assignProject(project, row)
+		display()
+	}
+
+	display()
+	const menu = mountOptions(input, picker, load, { select, restore })
+	remove.addEventListener("click", () => {
+		menu.close()
+		assignProject(project, {})
+		display()
+	})
+	choose.addEventListener("click", () => {
+		if (held !== null) return menu.close()
+		held = input.value
+		input.value = ""
+		input.dataset.projectSearch = ""
+		input.placeholder = "Search clients or projects"
+		input.setAttribute("aria-label", input.placeholder)
+		input.focus()
+		menu.open()
+	})
+}
+
+let nextList = 0
+function mountOptions(input, anchor, load, { select, restore }) {
+	const projectsOnly = () => input.hasAttribute("data-project-search")
+	const standalone = projectsOnly()
+	const toggle = control("timer-toggle", standalone ? "Show projects" : "Show timer options")
+	toggle.tabIndex = -1
+	input.after(toggle)
+	const popup = element("div", "timer-popup")
+	const list = element("div", "timer-options")
+	const status = element("div", "timer-hint")
+	status.setAttribute("role", "status")
+	list.id = "timer-options-" + ++nextList
+	list.setAttribute("role", "listbox")
+	list.setAttribute("aria-label", standalone ? "Projects" : "Timer options")
+	popup.append(list, status)
+	popup.hidden = true
+	anchor.append(popup)
+	input.autocomplete = "off"
+	input.setAttribute("role", "combobox")
+	input.setAttribute("aria-autocomplete", "list")
+	input.setAttribute("aria-expanded", "false")
+	input.setAttribute("aria-controls", list.id)
+
 	let delay
 	let request
 	let active = -1
 	let pendingKey
+	const groups = new Map()
 
 	function position() {
-		const { top, bottom } = form.getBoundingClientRect()
+		const { top, bottom } = anchor.getBoundingClientRect()
 		const viewport = window.visualViewport
 		const start = viewport?.offsetTop ?? 0
 		const header = document.querySelector(".mobile-bar")?.getBoundingClientRect().bottom ?? 0
@@ -184,28 +322,7 @@ export function mountTimerPicker(form, load) {
 		popup.hidden = true
 		window.visualViewport?.removeEventListener("resize", position)
 		input.setAttribute("aria-expanded", "false")
-		if (held !== null) {
-			input.value = held
-			held = null
-			input.placeholder = project.value ? "What are you working on?" : placeholder
-			input.setAttribute("aria-label", label)
-		}
-	}
-
-	function assign(row) {
-		project.value = row.project_id ?? ""
-		name.textContent = row.project ? projectLabel(row) : "Choose project"
-		choose.title = row.project ? "Change project · " + name.textContent : name.textContent
-		choose.setAttribute("aria-label", choose.title)
-		remove.hidden = !project.value
-		input.placeholder = project.value ? "What are you working on?" : placeholder
-		form.dataset.draft = "true"
-	}
-
-	function select(row) {
-		if (held === null) input.value = row.description ?? ""
-		close()
-		assign(row)
+		restore()
 	}
 
 	function option(content, action) {
@@ -220,16 +337,19 @@ export function mountTimerPicker(form, load) {
 	}
 
 	async function search(offset = 0) {
-		const limit = 10
+		const limit = projectsOnly() ? 50 : 10
 		const before = list.childElementCount
-		const query = { q: input.value.trim(), offset, limit, projects_only: Number(held !== null) }
+		const query = { q: input.value.trim().replace(/\s+/g, " "), offset, limit, projects_only: Number(projectsOnly()) }
 		const controller = new AbortController()
 		request = controller
 		status.textContent = "Searching…"
 		try {
 			const page = await load(query, controller.signal)
-			if (controller.signal.aborted || !form.isConnected) return
-			for (const row of timerChoices(page, query.q)) option(optionLabel(row), () => select(row))
+			if (controller.signal.aborted || !anchor.isConnected) return
+			for (const row of timerChoices(page, query.q)) option(optionLabel(row, groups), () => {
+				select(row)
+				close()
+			})
 			if (page.more) {
 				const next = option(["Show more results"], () => {
 					cancel()
@@ -239,19 +359,27 @@ export function mountTimerPicker(form, load) {
 			}
 			status.textContent = ""
 			if (!list.childElementCount) {
-				status.textContent = held !== null ? "No matching projects" :
+				status.textContent = query.projects_only ? "No matching projects" :
 					query.q ? "No matches. You can use this as a new description." : "Type a description to start tracking."
 			}
-			if (offset && list.children[before]) highlight(before)
+			if (pendingKey === "Enter") list.firstElementChild?.click()
+			else if (offset && list.children[before]) highlight(before)
 			else if (pendingKey && list.childElementCount) highlight(pendingKey === "ArrowDown" ? 0 : list.childElementCount - 1)
 		} catch {
-			if (!controller.signal.aborted) status.textContent = "Suggestions unavailable. You can still enter a description."
+			if (!controller.signal.aborted) status.textContent = query.projects_only ? "Project search unavailable." :
+				"Suggestions unavailable. You can still enter a description."
 		}
 	}
 
 	function open(wait = 0) {
 		cancel()
+		if (standalone && popup.hidden && !wait) {
+			if (input.value) input.placeholder = input.value
+			input.value = ""
+		}
+		groups.clear()
 		list.replaceChildren()
+		popup.scrollTop = 0
 		status.textContent = "Searching…"
 		popup.hidden = false
 		position()
@@ -266,24 +394,14 @@ export function mountTimerPicker(form, load) {
 		input.focus()
 		if (popup.hidden) open()
 	})
-	remove.addEventListener("click", () => {
-		close()
-		assign({})
-	})
-	choose.addEventListener("click", () => {
-		if (held !== null) return close()
-		held = input.value
-		input.value = ""
-		input.placeholder = "Search clients or projects"
-		input.setAttribute("aria-label", input.placeholder)
-		input.focus()
-		open()
-	})
 	input.addEventListener("focus", () => open())
 	input.addEventListener("click", () => { if (popup.hidden) open() })
 	input.addEventListener("input", () => open(140))
-	input.addEventListener("blur", close)
-	form.addEventListener("submit", close)
+	// A live refresh moves the form and returns focus in the same turn.
+	input.addEventListener("blur", () => queueMicrotask(() => {
+		if (document.activeElement !== input) close()
+	}))
+	input.form.addEventListener("submit", close)
 	input.addEventListener("keydown", event => {
 		if (event.isComposing) return
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -299,7 +417,11 @@ export function mountTimerPicker(form, load) {
 		} else if (!popup.hidden && event.key === "Enter") {
 			event.preventDefault()
 			if (active >= 0) list.children[active].click()
-			else close()
+			else if (projectsOnly() && input.value.trim()) {
+				if (list.firstElementChild) list.firstElementChild.click()
+				else pendingKey = "Enter"
+			} else close()
 		}
 	})
+	return { open, close }
 }

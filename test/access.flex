@@ -368,6 +368,7 @@ fn access_modules() {
 		expect(access_get(path, session), "project.client_id", j_nothing());
 		expect(access_get(report, session), "project_totals.0.client_name", j_nothing());
 		expect(access_get("/api/time-entries?view=timer-options", session), "projects.0.client", j_nothing());
+		expect(access_get("/api/time-entries?view=timer-options&projects_only=1&q=customer", session), "projects", j_array());
 		expect(snapshot(session), "projects.0.client_id", j_nothing());
 		expect(mcp_with("get_project", obj("project_id", project), token), "client_id", j_nothing());
 		set_rules("{\"time\":\"view\"}");

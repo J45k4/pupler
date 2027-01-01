@@ -182,10 +182,49 @@ fn timer_history_option(raw, terms, seen) {
 	return timer_option(project, word(raw, 3), terms, seen);
 }
 
+// Promote exact project names and prefixes before pagination. Otherwise a
+// client or many partial matches can push the requested name onto a later page.
+fn timer_projects(query) {
+	let rows = ordered_selection("projects", 0, 1);
+	let n = size_of(rows);
+	if !m_len(query) || n < 2 { return rows; }
+	let mark = m_mark();
+	let ranks = m_take(n);
+	let i = 0;
+	while i < n {
+		let temp = m_mark();
+		let name = lowercase(word(item_at(rows, i), 2));
+		let rank = 2;
+		if m_eq(name, query) { rank = 0; }
+		else if starts(name, query) { rank = 1; }
+		store8(ranks + i, rank);
+		m_reset(temp);
+		i = i + 1;
+	}
+	// Preserve the collection's name and ID order within each rank.
+	let ordered = m_take(n * 8);
+	let dest = ordered;
+	let rank = 0;
+	while rank < 3 {
+		i = 0;
+		while i < n {
+			if load8(ranks + i) == rank {
+				store64(dest, item_at(rows, i));
+				dest = dest + 8;
+			}
+			i = i + 1;
+		}
+		rank = rank + 1;
+	}
+	m_copy(rows + 8, ordered, n * 8);
+	m_reset(mark);
+	return rows;
+}
+
 // Keep projects independently pageable so a busy project cannot hide
 // unused projects. Personal pins come before the newest matching entries.
-fn timer_option_page(result, terms, offset, limit, history) {
-	let rows = 0;
+fn timer_option_page(result, terms, offset, limit, rows) {
+	let history = !rows;
 	let pins = 0;
 	let pinned = 0;
 	let seen = 0;
@@ -194,7 +233,7 @@ fn timer_option_page(result, terms, offset, limit, history) {
 		pinned = size_of(pins);
 		rows = select_rows("time_entries", 0);
 		seen = buckets(0, offset + limit);
-	} else { rows = ordered_selection("projects", 0, 1); }
+	}
 	let i = 0;
 	let found = 0;
 	while i < pinned + size_of(rows) {
@@ -220,12 +259,13 @@ fn timer_options() {
 	let projects_only = number_param("projects_only", 0, 1);
 	if problem { return 0; }
 	if !limit { return field_error("limit"); }
-	let terms = first(split(lowercase(trim(web_get("q"))), 32));
+	let query = lowercase(trim(web_get("q")));
+	let terms = first(split(query, 32));
 	let out = j_object();
 	let projects = j_add(out, "projects", j_array());
 	let descriptions = j_add(out, "descriptions", j_array());
-	let more = timer_option_page(projects, terms, offset, limit, 0);
-	if !projects_only && timer_option_page(descriptions, terms, offset, limit, 1) { more = 1; }
+	let more = timer_option_page(projects, terms, offset, limit, timer_projects(query));
+	if !projects_only && timer_option_page(descriptions, terms, offset, limit, 0) { more = 1; }
 	j_add(out, "more", boolean(more));
 	return out;
 }

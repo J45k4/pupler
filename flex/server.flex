@@ -50,9 +50,9 @@ fn app_request(fd) {
 		if m_eq(web_path, "/calendar.js") { return asset(fd, calendar_js); }
 		if m_eq(web_path, "/client.js") { return asset(fd, client_js); }
 		if m_eq(web_path, "/device.js") { return asset(fd, device_js); }
-		if m_eq(web_path, "/timer-picker.js") { return asset(fd, timer_picker_js); }
 		// Old workers serve the root-level modules from cache. Keep those
-		// URLs valid, and load the permission-aware pair together on upgrade.
+		// URLs valid while loading the matching modules on upgrade.
+		if m_eq(web_path, "/offline/timer-picker.js") || m_eq(web_path, "/timer-picker.js") { return asset(fd, timer_picker_js); }
 		if m_eq(web_path, "/offline/device-store.js") || m_eq(web_path, "/device-store.js") { return asset(fd, device_store); }
 		if m_eq(web_path, "/offline/device-model.js") || m_eq(web_path, "/device-model.js") { return asset(fd, device_model); }
 		if m_eq(web_path, "/flexscript/libs/monolith/sync.js") { return asset(fd, sync_model); }

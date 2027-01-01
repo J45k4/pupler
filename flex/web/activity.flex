@@ -343,7 +343,7 @@ fn timer_panel(parent) {
 		attr(f, "data-timer-start", "");
 		hidden(f, "user_id", m_int(user_id()));
 		hidden(f, "project_id", "");
-		input(f, "description", "text", 0, "Client, project or description");
+		timer_input(f, 0);
 		let controls = box(f, "timer-controls");
 		submit(controls, "Start timer", "primary");
 	}

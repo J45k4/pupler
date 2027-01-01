@@ -113,13 +113,20 @@ fn default_input(name, col) {
 	return "";
 }
 
-fn timer_description(parent, el) {
-	let list = node(parent, "datalist", 0, 0);
-	let id = m_cat("descriptions-", m_int(ui_count));
-	attr(list, "id", id);
-	attr(el, "list", id);
-	attr(el, "autocomplete", "off");
-	return attr(el, "data-descriptions", "");
+fn timer_input(parent, description) {
+	attr(parent, "data-timer-picker", "");
+	return input(parent, "description", "text", description, "Client, project or description");
+}
+
+fn entry_picker(parent, row) {
+	let project = field(row, "project_id");
+	if !row { project = default_input("time_entries", "project_id"); }
+	let field = box(parent, "field wide");
+	attr(node(field, "label", 0, "Description and project"), "for", "entry-description");
+	let picker = box(field, "entry-picker");
+	attr(timer_input(picker, field(row, "description")), "id", "entry-description");
+	// Keep the native project selector usable until the picker loads.
+	return ref_select(box(picker, "timer-controls"), "project_id", project, 0);
 }
 
 fn shift_control(parent, field, minutes, caption) {
@@ -208,7 +215,6 @@ fn edit_field(parent, name, row, col) {
 	if m_eq(name, "users") && m_eq(col, "username") { attr(el, "autocomplete", "username"); }
 	if m_eq(name, "users") && m_eq(col, "password") { attr(el, "autocomplete", "new-password"); }
 	if needed { required(el); }
-	if m_eq(name, "time_entries") && m_eq(col, "description") { timer_description(wrap, el); }
 	if starts(type, "decimal") { attr(el, "inputmode", "decimal"); attr(el, "data-decimal", ""); }
 	if starts(type, "timestamp") { attr(el, "data-date", "datetime"); attr(el, "placeholder", "d.m.yyyy hh:mm"); }
 	if m_eq(name, "time_entries") && starts(type, "timestamp") { time_adjustments(wrap, col); }
@@ -236,10 +242,13 @@ fn edit_form(parent, name, row) {
 	if m_eq(name, "time_entries") { back = calendar_return(); }
 	if back { attr(f, "data-next", back); }
 	else if !row { attr(f, "data-next", m_cat(path, "/@id")); }
+	let picker = m_eq(name, "time_entries") && may_reference("project_id");
+	if picker { entry_picker(f, row); }
 	let p = first(split(resource_info(name, "writable"), 32));
 	while p {
 		let col = j_value(p);
 		let omit = contains_word("hidden removed completed_at user_id archived_at is_admin", col) || !may_reference(col);
+		if picker && contains_word("description project_id", col) { omit = 1; }
 		if m_eq(name, "time_entries") && m_eq(col, "user_id") && admin() { omit = 0; }
 		if row && is_list_item(name) && m_eq(col, list_key(name)) { omit = 1; }
 		if !omit { edit_field(f, name, row, col); }

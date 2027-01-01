@@ -46,7 +46,7 @@ fn run_device_model() {
 		}
 		equal(dispatch("/time/weekly", "navigate", "GET"), j_text("/offline"));
 		equal(dispatch("/shoppinglist", "navigate", "GET"), j_text("/offline"));
-		equal(dispatch("/timer-picker.js", "cors", "GET"), j_text("/timer-picker.js"));
+		equal(dispatch("/offline/timer-picker.js", "cors", "GET"), j_text("/offline/timer-picker.js"));
 		equal(dispatch("/offline/device-model.js", "cors", "GET"), j_text("/offline/device-model.js"));
 		equal(dispatch("/offline/device-store.js", "cors", "GET"), j_text("/offline/device-store.js"));
 		equal(dispatch("/api/time-entries?view=timer-options", "cors", "GET"), 0);
@@ -61,6 +61,7 @@ fn run_device_model() {
 		setup();
 		let client = created_id("clients", obj("name", j_text("Käpy")));
 		let project = created_id("projects", pair("name", j_text("Brochure"), "client_id", client));
+		let other = project_named("Brochure");
 		let old = project_named("Past");
 		add_meeting("Design", 1, project, cookie);
 		add_meeting("DESIGN", 2, project, cookie);
@@ -71,6 +72,16 @@ fn run_device_model() {
 		equal(js("timerOptions", one(j_object())), get(path));
 		let query = "KÄP  sig bro";
 		equal(js("timerOptions", one(obj("q", j_text(query)))), get(h_cat3(path, "&q=", enc_url_component(query))));
+		let only = obj("projects_only", j_number(1));
+		let filtered = js("timerOptions", one(add(only, "q", j_text("KÄP  bro"))));
+		equal(filtered, get(h_cat3(path, "&projects_only=1&q=", enc_url_component("KÄP  bro"))));
+		equal(project_values(j_get(filtered, "projects"), "project_id"), one(project));
+		expect(filtered, "descriptions", j_array());
+		let page = json("{\"projects_only\":1,\"limit\":1,\"offset\":1}");
+		let second = js("timerOptions", one(page));
+		equal(second, get(m_cat(path, "&projects_only=1&limit=1&offset=1")));
+		expect(second, "projects.0.project_id", j_get(other, "id"));
+		expect(second, "more", j_boolean(0));
 		let body = pair("project_id", project, "description", j_text("Proofreading"));
 		timed("/api/time-entries/start", body, "2026-03-20T11:00:00Z");
 		let results = js("timerOptions", one(obj("limit", j_number(1))));
@@ -85,14 +96,27 @@ fn run_device_model() {
 		setup();
 		let exact = created_id("projects", obj("name", j_text("Project 149")));
 		let other = created_id("projects", obj("name", j_text("Other project")));
+		let prefix = project_named("project 149 review");
+		let loose = project_named("A project 149");
 		add_meeting("Task 149", 1, other, cookie);
 		add_meeting("Task 149 review", 2, other, cookie);
 		let path = "/api/time-entries?view=timer-options&q=";
 		let options = get(m_cat(path, "project%20149"));
 		let ranked = js("timerChoices", two(options, j_text("project 149")));
-		count_is(ranked, 3);
+		count_is(ranked, 5);
 		expect(ranked, "0.project_id", exact);
 		expect(ranked, "0.description", j_nothing());
+		init_model(snapshot(cookie));
+		let query = json("{\"q\":\"PROJECT 149\",\"projects_only\":1,\"limit\":1}");
+		let ids = three(exact, j_get(prefix, "id"), j_get(loose, "id"));
+		let offset = 0;
+		while offset < 3 {
+			let page = get(h_cat3(path, "PROJECT%20149&projects_only=1&limit=1&offset=", m_int(offset)));
+			equal(page, js("timerOptions", one(merge(query, obj("offset", j_number(offset))))));
+			expect(page, "projects.0.project_id", item(ids, offset));
+			expect(page, "more", j_boolean(offset < 2));
+			offset = offset + 1;
+		}
 		ranked = js("timerChoices", two(get(m_cat(path, "task%20149")), j_text("Task 149")));
 		expect(ranked, "0.description", j_text("Task 149"));
 		expect(ranked, "1.description", j_text("Task 149 review"));

@@ -123,9 +123,17 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .running .pill::before { background: #138258 }
 .elapsed { font-size: clamp(2.8rem, 5vw, 4.65rem); line-height: 1.12; color: #205849; font-weight: 580; letter-spacing: -.06em; margin: .25rem 0 }
 .timer .stack { gap: .72rem; margin-top: auto }
-[data-timer-start], .timer-field { position: relative; min-width: 0 }
-[data-timer-start] [hidden] { display: none }
+[data-timer-picker], .timer-field { position: relative; min-width: 0 }
+[data-timer-picker] [hidden], .project-field [hidden] { display: none }
+.entry-picker { display: grid; align-items: start; gap: .6rem }
+.fields .entry-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem }
+.fields .entry-picker .timer-controls { min-height: 2.85rem }
+.fields .entry-picker .timer-popup { right: calc(50% + .6rem) }
 .timer-field input:not([type=checkbox]) { padding-right: 2.8rem }
+.inline > .project-field { flex: 1 1 16rem; width: min(19rem, 100%) }
+.project-field input { text-overflow: ellipsis }
+.project-field:has(.timer-remove:not([hidden])) input:not([type=checkbox]) { padding-right: 5.2rem }
+.project-field .timer-remove { position: absolute; right: 2.8rem; top: 50%; transform: translateY(-50%); color: var(--quiet) }
 .timer-toggle { position: absolute; inset: 0 0 0 auto; color: var(--quiet); padding: 0 1.1rem }
 .timer-toggle::before { content: ""; width: .5rem; height: .5rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg) }
 [aria-expanded=true] + .timer-toggle::before { transform: translateY(2px) rotate(225deg) }
@@ -155,6 +163,7 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .timer-popup.above { inset: auto 0 calc(100% + .55rem) }
 .timer-option { display: flex; align-items: center; gap: .75rem; border-radius: .55rem; padding: .55rem .7rem; color: var(--green); cursor: pointer }
 .timer-option:hover, .timer-option[aria-selected=true] { background: #e7f2eb }
+.timer-option-id { margin-left: auto; font-variant-numeric: tabular-nums }
 .timer-option-text { display: grid; gap: .05rem; overflow-wrap: anywhere; color: var(--ink) }
 .timer-option-text strong { font-size: .94rem; font-weight: 630 }
 .timer-hint { color: var(--quiet); padding: .6rem .7rem; font-size: .9rem }
@@ -191,7 +200,7 @@ small, .muted, .date { font-size: .88rem; color: var(--quiet) }
 .access-sharing summary { cursor: pointer; font-weight: 620 }
 .access-sharing > :not(summary) { margin-top: .9rem }
 .field { gap: .42rem; align-content: start }
-.field > span { font-size: .86rem; font-weight: 620 }
+.field > span, .field > label { font-size: .86rem; font-weight: 620 }
 .inline > input:not([type=checkbox]), .inline select, .search > input:not([type=checkbox]) { flex: 1 1 9rem; width: auto; max-width: 25rem }
 .search { max-width: 35rem }
 .tabs { display: flex; align-items: center; gap: 1.35rem; border-bottom: 1px solid var(--line); overflow-x: auto }
@@ -229,7 +238,10 @@ code { overflow-wrap: anywhere }
 }
 @media (max-width: 720px) {
 	.workspace { padding: 1.35rem 1rem 3rem; gap: 1rem }
-	.board, .fields { grid-template-columns: minmax(0,1fr) }
+	.board, .fields, .fields .entry-picker { grid-template-columns: minmax(0,1fr) }
+	.fields .entry-picker { gap: .45rem }
+	.fields .entry-picker .timer-controls { min-height: 0 }
+	.fields .entry-picker .timer-popup { right: 0 }
 	.card { gap: .95rem; padding: 1.1rem }
 	.card > .record + .record, .card > .list-item + .list-item { margin-top: -.95rem }
 	.record, .list-item { gap: .6rem; flex-wrap: wrap }
