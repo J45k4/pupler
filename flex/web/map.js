@@ -58,6 +58,10 @@ window.puplerMap = (() => {
 					if (!images.has(key)) {
 						if (images.size >= 80) images.delete(images.keys().next().value)
 						const image = new Image()
+						// OSM needs a Referer. Send only the site origin for these
+						// opt-in tiles, never a track ID or the page's query string.
+						image.referrerPolicy = "strict-origin"
+						image.crossOrigin = "anonymous"
 						image.onload = redraw
 						image.onerror = () => { if (!disposed) note.textContent = "Street tiles unavailable. Your points are still visible." }
 						image.src = "https://tile.openstreetmap.org/" + key + ".png"

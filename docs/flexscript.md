@@ -227,6 +227,10 @@ container. Drop inventory on **All locations** to unassign it. On a phone,
 open the record and change the corresponding group or container field. Use
 **Browse** to open a large container on its own page.
 
+Places and tracks start on a private grid. **Show street map** requests
+the visible tiles from OpenStreetMap. These requests reveal the map area
+and your Pupler site's origin. The referrer excludes paths and query strings.
+
 ### Offline changes and recovery
 
 Use the device status link for offline timer and shopping actions and to review,
